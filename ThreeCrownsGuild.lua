@@ -978,6 +978,21 @@ end
 
 local GetInfoText = (C_GuildInfo and C_GuildInfo.GetInfoText) or GetGuildInfoText
 local configReloadPending = false
+-- A rejected password (or a ban) stops the automatic joins until Guild Info changes or /reload.
+local joinBlocked, lastJoinTry, lastPasswordTry = false, -math.huge, -math.huge
+
+local function joinChannel()
+    lastJoinTry = GetTime()
+    JoinChannelByName(cfg.channel, cfg.password)
+end
+
+local function blockJoin()
+    if joinBlocked or chanId() then return end
+    joinBlocked = true
+    print(GREEN .. "[TCG]|r Could not join the shared channel: wrong password or banned. "
+        .. "Ask an officer to check Guild Info, then /reload.")
+end
+
 local function reloadConfig()
     if not GetInfoText then return end
     if InCombatLockdown() or chatLocked() then
@@ -990,6 +1005,9 @@ local function reloadConfig()
     local c = parseConfig(info)
     if cfg.channel and (c.channel ~= cfg.channel) and chanId() then LeaveChannelByName(cfg.channel) end
     if c.channel ~= cfg.channel then rosterCache, rosterAt = {}, -math.huge end
+    if c.channel ~= cfg.channel or c.password ~= cfg.password then
+        joinBlocked, lastPasswordTry = false, -math.huge
+    end
     cfg = c
 end
 
@@ -1012,8 +1030,10 @@ local function tick()
         if GetTime() - p.seen > EXPIRE then peers[name] = nil end
     end
     if cfg.channel and myTag() and GetTime() >= joinAt then
+        if chanId() then joinBlocked = false end
         if not chanId() then
-            JoinChannelByName(cfg.channel, cfg.password)
+            if joinBlocked then return ThreeCrownsGuild_Refresh() end
+            joinChannel()
             C_Timer.After(3, function() -- the channel number appears a moment after joining
                 for i = 1, NUM_CHAT_WINDOWS do
                     local frame = _G["ChatFrame" .. i]
@@ -1031,15 +1051,15 @@ end
 
 -- The client asks for a password when a join has none (its own rejoin at login) or a wrong one.
 -- Answer once with the Guild Info password; if that fails too, the prompt stays for the player.
-local lastPasswordTry = -math.huge
 if StaticPopup_Show and StaticPopup_Hide and hooksecurefunc then
     hooksecurefunc("StaticPopup_Show", function(which, channel)
         if which ~= "CHAT_CHANNEL_PASSWORD" or not (cfg.channel and cfg.password) then return end
         if secret(channel) or type(channel) ~= "string" or channel:lower() ~= cfg.channel:lower() then return end
-        if GetTime() - lastPasswordTry < 30 then return end
+        if GetTime() - lastPasswordTry < 30 then return blockJoin() end
+        if joinBlocked then return end
         lastPasswordTry = GetTime()
         StaticPopup_Hide(which)
-        JoinChannelByName(cfg.channel, cfg.password)
+        joinChannel()
     end)
 end
 
@@ -1097,7 +1117,7 @@ StaticPopupDialogs.THREECROWNSGUILD_SYNC_RESET = {
 
 local ev = CreateFrame("Frame")
 for _, e in ipairs({ "PLAYER_LOGIN", "PLAYER_LOGOUT", "GUILD_ROSTER_UPDATE", "PLAYER_GUILD_UPDATE",
-    "ZONE_CHANGED_NEW_AREA", "CHAT_MSG_ADDON", "CHAT_MSG_CHANNEL", "CHAT_MSG_GUILD", "ADDON_LOADED" }) do ev:RegisterEvent(e) end
+    "ZONE_CHANGED_NEW_AREA", "CHAT_MSG_CHANNEL_NOTICE", "CHAT_MSG_ADDON", "CHAT_MSG_CHANNEL", "CHAT_MSG_GUILD", "ADDON_LOADED" }) do ev:RegisterEvent(e) end
 ev:SetScript("OnEvent", function(_, event, ...)
     if event == "CHAT_MSG_CHANNEL" then
         local text, sender = ...
@@ -1106,6 +1126,12 @@ ev:SetScript("OnEvent", function(_, event, ...)
         if cfg.channel and channel and channel:lower() == cfg.channel:lower() then
             receiveChannelPacket(text, sender)
         end
+    elseif event == "CHAT_MSG_CHANNEL_NOTICE" then
+        local notice, channel = ..., select(9, ...)
+        if secret(notice) or secret(channel) or not (cfg.channel and channel) then return end
+        -- only an answer to our own join counts: the client's login rejoin has no password
+        if (notice == "WRONG_PASSWORD" or notice == "BANNED") and channel:lower() == cfg.channel:lower()
+            and GetTime() - lastJoinTry < 10 then blockJoin() end
     elseif event == "CHAT_MSG_GUILD" then
         local msg, sender = ...
         onGuildChat(msg, sender, (select(12, ...)))

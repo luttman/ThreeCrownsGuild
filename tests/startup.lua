@@ -218,6 +218,25 @@ for _, client in ipairs({ "forever", "tbc" }) do
     time = 70
     env.StaticPopup_Show("CHAT_CHANNEL_PASSWORD", "Testchannel")
     assert(hiddenPopups == 1 and #joins == 4, client .. ": a refused password was retried in a loop")
+    ticker()
+    assert(#joins == 4, client .. ": the tick kept joining with a refused password")
+    local function notice(kind)
+        frame.handler(frame, "CHAT_MSG_CHANNEL_NOTICE", kind, nil, nil, nil, nil, nil, nil, nil, "TestChannel")
+    end
+    guildInfo = "TCGc:TestChannel:new\nTCGp:Test Guild:G1"
+    frame.handler(frame, "GUILD_ROSTER_UPDATE")
+    ticker()
+    assert(#joins == 5 and joins[5].password == "new", client .. ": a corrected password was not tried")
+    notice("WRONG_PASSWORD")
+    ticker()
+    assert(#joins == 5, client .. ": a wrong password notice did not stop the joins")
+    guildInfo = "TCGc:TestChannel:pw\nTCGp:Test Guild:G1"
+    frame.handler(frame, "GUILD_ROSTER_UPDATE")
+    time = 100
+    notice("WRONG_PASSWORD") -- not an answer to our join
+    ticker()
+    assert(#joins == 6, client .. ": a stray notice blocked the join")
+    time = 70
     channelID = 5
     hardwareInput = true
     local beforeHelp, firstHelpLine = #sent, #output + 1
@@ -620,7 +639,7 @@ for _, client in ipairs({ "forever", "tbc" }) do
     env.SlashCmdList.THREECROWNSGUILD("sync on")
     frame.handler(frame, "PLAYER_LOGIN")
     assert(env.GuildFriendsDB.sync == true and #popups == 1, client .. ": sync opt-in did not survive login")
-    assert(#joins == 4, client .. ": rejoined a channel it was already in")
+    assert(#joins == 6, client .. ": rejoined a channel it was already in")
 
     -- the shipped, locked build: on for everyone, saved choice kept, no way to turn it off
     local lockedChunk = assert(compile(lockedSource))
