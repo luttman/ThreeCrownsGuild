@@ -686,20 +686,61 @@ local function onLFM(tag, name, body)
     announceLFM(clean(tag), name, tank, healer, dps, clean(dungeon), (clean(names):gsub(",", ", ")))
 end
 
-local function syncGuildChat(msg, guid)
-    if not db or not (SYNC_LOCKED or db.sync) or secret(msg) or secret(guid) or guid ~= UnitGUID("player") then return end
+-- Returns false only when a part could not be sent.
+local function sendGuildSync(msg)
     local tag = myTag()
-    if not tag or msg == "" then return end
+    if not tag or msg == "" then return true end
     local _, class = UnitClass("player")
     local payload = class .. ";" .. #msg .. ";" .. msg
     local size = 250 - #("G#" .. tag .. "#")
-    if size <= #(class .. ";" .. #msg .. ";") or #msg > 4096 then return end
+    if size <= #(class .. ";" .. #msg .. ";") or #msg > 4096 then return true end
     -- Split by bytes, then reassemble before display to preserve UTF-8 and links.
     for offset = 1, #payload, size do
-        if not send(offset == 1 and "G" or "g", payload:sub(offset, offset + size - 1)) then
-            print(("%s[TCG]|r Guild message could not be synced: %s"):format(GREEN, tostring(lastResult)))
+        if not send(offset == 1 and "G" or "g", payload:sub(offset, offset + size - 1)) then return false end
+    end
+    return true
+end
+
+local function syncFailed()
+    print(("%s[TCG]|r Guild message could not be synced: %s"):format(GREEN, tostring(lastResult)))
+end
+
+-- The game blocks addon chat in combat, and only a click or a key press may send it afterwards,
+-- so held-back messages wait for a Send click once the lock ends.
+local pendingSync, PENDING_MAX = {}, 20
+local function offerPendingSync()
+    if not pendingSync[1] then return end
+    if chatLocked() then C_Timer.After(2, offerPendingSync); return end
+    StaticPopup_Show("THREECROWNSGUILD_SYNC", #pendingSync)
+end
+
+local function flushPendingSync()
+    while pendingSync[1] do
+        if not sendGuildSync(pendingSync[1]) then
+            if chatLocked() then C_Timer.After(2, offerPendingSync) else syncFailed(); wipe(pendingSync) end
             return
         end
+        tremove(pendingSync, 1)
+    end
+end
+
+StaticPopupDialogs.THREECROWNSGUILD_SYNC = {
+    text = "%d guild message(s) could not reach the other guilds during combat. Send them now?",
+    button1 = "Send", button2 = "Discard",
+    timeout = 0, whileDead = 1,
+    OnAccept = function() chatInput(flushPendingSync) end,
+    OnCancel = function() wipe(pendingSync) end,
+}
+
+local function syncGuildChat(msg, guid)
+    if not db or not (SYNC_LOCKED or db.sync) or secret(msg) or secret(guid) or guid ~= UnitGUID("player") then return end
+    if sendGuildSync(msg) then return end
+    if not chatLocked() then syncFailed(); return end
+    if #pendingSync >= PENDING_MAX then return end -- ponytail: drops past 20, raise if long fights need more
+    tinsert(pendingSync, msg)
+    if #pendingSync == 1 then
+        print(GREEN .. "[TCG]|r Chat is locked. You can send your guild messages to the other guilds after combat.")
+        C_Timer.After(2, offerPendingSync)
     end
 end
 
