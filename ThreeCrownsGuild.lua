@@ -163,9 +163,15 @@ local sendingFromInput = false
 local function send(kind, body)
     -- Channel chat requires player input. Timers can only send presence whispers.
     local presence = kind == "P" or kind == "Q" or kind == "X"
-    if chatLocked() or (not presence and not sendingFromInput) then return false end
+    local function fail(why) -- presence keeps the last channel result visible in /tc status
+        if not presence then lastResult = kind .. "=" .. why end
+        return false
+    end
+    if chatLocked() then return fail("chat locked") end
+    if not presence and not sendingFromInput then return fail("no player input") end
     local id, tag = chanId(), myTag()
-    if not (id and tag) then return false end
+    if not id then return fail("no channel") end
+    if not tag then return fail("no guild tag") end
     local payload = (("%s#%s#%s"):format(kind, tag, body or "")):sub(1, 250)
     -- Idle: whisper each channel member. During player input: one channel message reaches everybody.
     if presence and not sendingFromInput then
@@ -187,7 +193,7 @@ local function send(kind, body)
     if Encoding then
         -- Channel chat can rewrite links and reject byte fragments that split UTF-8.
         local encoded = Encoding.EncodeBase64(payload)
-        if not encoded then return false end
+        if not encoded then return fail("encode failed") end
         if #encoded > ENCODED_CHUNK then
             return sendLine(id, kind, "+", encoded:sub(1, ENCODED_CHUNK))
                 and sendLine(id, kind, "-", encoded:sub(ENCODED_CHUNK + 1))
@@ -691,7 +697,7 @@ local function syncGuildChat(msg, guid)
     -- Split by bytes, then reassemble before display to preserve UTF-8 and links.
     for offset = 1, #payload, size do
         if not send(offset == 1 and "G" or "g", payload:sub(offset, offset + size - 1)) then
-            print(GREEN .. "[TCG]|r Guild message could not be synced. Check /tc status.")
+            print(("%s[TCG]|r Guild message could not be synced: %s"):format(GREEN, lastResult))
             return
         end
     end
