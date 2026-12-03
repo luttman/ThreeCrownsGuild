@@ -1,4 +1,4 @@
-## v1.1.3
+## v1.1.4
 
-- When a guild message can't be synced, the error now says why, for example `g=chat locked` or `g=no channel`.
-- `/tc status` shows the same reason in `lastSend`.
+- Guild messages you write in combat are no longer lost for the other guilds. The game blocks addon chat in combat, so the addon holds them.
+- When combat ends, a popup lets you send the held messages or discard them.
