@@ -697,7 +697,7 @@ local function syncGuildChat(msg, guid)
     -- Split by bytes, then reassemble before display to preserve UTF-8 and links.
     for offset = 1, #payload, size do
         if not send(offset == 1 and "G" or "g", payload:sub(offset, offset + size - 1)) then
-            print(("%s[TCG]|r Guild message could not be synced: %s"):format(GREEN, lastResult))
+            print(("%s[TCG]|r Guild message could not be synced: %s"):format(GREEN, tostring(lastResult)))
             return
         end
     end
