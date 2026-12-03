@@ -1,4 +1,4 @@
-## v1.1.2
+## v1.1.3
 
-- Fixed endless channel join attempts and repeated password prompts when the channel password is wrong or you are banned.
-- The addon now tells you once. It tries again after Guild Info changes or after `/reload`.
+- When a guild message can't be synced, the error now says why, for example `g=chat locked` or `g=no channel`.
+- `/tc status` shows the same reason in `lastSend`.
