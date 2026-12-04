@@ -1,0 +1,12 @@
+## Interface: 16001, 20506
+## Title: ThreeCrownsGuild
+## Notes: Shared chat and LFM (/tcg) across several guilds on one realm.
+## Author: luttm
+## IconTexture: Interface\AddOns\ThreeCrownsGuild\Media\Logo
+## Version: @project-version@
+## SavedVariables: GuildFriendsDB
+
+Skin.lua
+Settings.lua
+Minimap.lua
+ThreeCrownsGuild.lua

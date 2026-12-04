@@ -3,7 +3,7 @@
 -- ponytail: the button follows a round minimap. A square minimap needs a different formula.
 local _, addon = ...
 
-local LOGO = "Interface\\AddOns\\ThreeCrownsGuildLite\\Media\\Logo" -- Media/Logo.tga, the project logo
+local LOGO = "Interface\\AddOns\\ThreeCrownsGuild\\Media\\Logo" -- Media/Logo.tga, the project logo
 local atan2 = math.atan2 or math.atan
 local minimapButton
 
@@ -55,7 +55,7 @@ local function Create()
     button:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
     button:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-        GameTooltip:AddLine("ThreeCrownsGuild Lite")
+        GameTooltip:AddLine("ThreeCrownsGuild")
         GameTooltip:AddLine("Left-click: open or close the window", 0.5, 0.5, 0.5)
         GameTooltip:AddLine("Right-click: settings", 0.5, 0.5, 0.5)
         GameTooltip:AddLine("Drag: move the button", 0.5, 0.5, 0.5)
