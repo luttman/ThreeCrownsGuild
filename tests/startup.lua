@@ -149,9 +149,6 @@ for _, client in ipairs({ "forever", "tbc" }) do
     local chunk = assert(compile(unlocked))
     setfenv(chunk, env)
     local addon = {}
-    local guildStatsChunk = assert(loadfile("GuildStats.lua"))
-    setfenv(guildStatsChunk, env)
-    guildStatsChunk("ThreeCrownsGuild", addon)
     for _, name in ipairs({ "Skin.lua", "Settings.lua", "Minimap.lua" }) do
         local shared = assert(loadfile(name))
         setfenv(shared, env)
@@ -568,15 +565,11 @@ for _, client in ipairs({ "forever", "tbc" }) do
         return shown
     end
     assert(main.key == "chat" and shownPage() == "chat", client .. ": the window did not open on the chat page")
-    for _, tab in ipairs({ "Chat", "Stats", "Deaths", "Level race", "Settings" }) do
+    for _, tab in ipairs({ "Chat", "Settings" }) do
         local found
         for _, text in ipairs(texts) do found = found or text == tab end
         assert(found, client .. ": missing tab " .. tab)
     end
-    addon.OpenWindow("deaths")
-    assert(main.key == "deaths" and shownPage() == "stats", client .. ": the deaths tab did not open")
-    addon.OpenWindow("stats")
-    assert(main.key == "stats" and shownPage() == "stats", client .. ": the stats tab did not open")
     env.SlashCmdList.THREECROWNSGUILD("settings")
     assert(main.key == "settings" and shownPage() == "settings", client .. ": /tcg settings did not open the settings tab")
     addon.SetSetting("echo", false)
@@ -589,19 +582,14 @@ for _, client in ipairs({ "forever", "tbc" }) do
     picker.scripts.OnClick(picker)
     assert(env.GuildFriendsDB.chatWindow == nil, client .. ": the list did not go back to the default window")
 
-    -- /tcg takes the /tc commands, except hide and show (a chat message must not switch position sharing)
+    -- /tcg takes the /tc commands
     local original, forwarded = env.SlashCmdList.THREECROWNSGUILDTOOLS, nil
     env.SlashCmdList.THREECROWNSGUILDTOOLS = function(message) forwarded = message end
     hardwareInput = true
-    for _, command in ipairs({ "stats", "deaths", "race", "who", "status", "roster", "pins off", "share on", "lfm Karazhan" }) do
+    for _, command in ipairs({ "who", "status", "roster", "lfm Karazhan" }) do
         forwarded = nil
         env.SlashCmdList.THREECROWNSGUILD(command)
         assert(forwarded == command, client .. ": /tcg " .. command .. " was not handled like /tc")
-    end
-    for _, command in ipairs({ "hide", "show" }) do
-        forwarded = nil
-        env.SlashCmdList.THREECROWNSGUILD(command)
-        assert(forwarded == nil, client .. ": /tcg " .. command .. " was treated as a /tc command")
     end
     hardwareInput = false
     env.SlashCmdList.THREECROWNSGUILDTOOLS = original

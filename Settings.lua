@@ -1,7 +1,6 @@
 local _, addon = ...
 
--- { key, label, guild }. Booleans saved in GuildFriendsDB (addon.db, set up in ThreeCrownsGuild.lua).
--- Rows with guild = true live in GuildStats.lua (they are saved per character and send packets).
+-- { key, label }. Booleans saved in GuildFriendsDB (addon.db, set up in ThreeCrownsGuild.lua).
 local options = {
     { "sync", "Forward my guild chat to the other guilds" },
     { "tag", "Show the guild tag in chat" },
@@ -9,21 +8,16 @@ local options = {
     { "echo", "Print shared chat in a chat window" },
     { "alsoDefault", "Also print it in the default chat window" },
     { "lfm", "Show looking-for-more notices" },
-    { "sharePosition", "Share my map position with my guild", true },
-    { "shareStats", "Share my stats with my guild", true },
-    { "mapPins", "Show guild members on the map", true },
     { "minimapButton", "Show the minimap button" },
 }
 local perColumn = math.ceil(#options / 2)
 
-local toggles, guildKeys = {}, {}
-for _, row in ipairs(options) do guildKeys[row[1]] = row[3] end
+local toggles = {}
 
 local function locked(key) return key == "sync" and addon.syncLocked end
 
 function addon.GetSetting(key)
     if locked(key) then return true end
-    if guildKeys[key] then return addon.GetGuildSetting(key) end
     return addon.db and addon.db[key] == true
 end
 
@@ -31,8 +25,6 @@ function addon.SetSetting(key, value)
     if locked(key) then
         if not value then SlashCmdList.THREECROWNSGUILD("sync off") end -- prints why it stays on
         value = true
-    elseif guildKeys[key] then
-        addon.SetGuildSetting(key, value)
     else
         addon.db[key] = value
     end

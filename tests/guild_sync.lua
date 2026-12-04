@@ -8,6 +8,7 @@ local commands = assert(source:match("(SLASH_THREECROWNSGUILD1.-)$"))
 local compile = loadstring or load
 local packets, echoes, warnings = {}, {}, {}
 local time, failSend = 0, false
+local popups, timers, locked = {}, {}, false
 local secretValue = {}
 local frame = { registered = {} }
 function frame:RegisterEvent(event) self.registered[event] = true end
@@ -35,19 +36,23 @@ print = function(text) warnings[#warnings + 1] = text end
 ThreeCrownsGuild_Refresh = function() end
 RegisterPrefix = function() end
 IsInGuild = function() return false end
-C_Timer = { NewTicker = function() end, After = function() end }
+C_Timer = { NewTicker = function() end, After = function(_, callback) timers[#timers + 1] = callback end }
 SlashCmdList = {}
 hooksecurefunc = function() end
+StaticPopupDialogs = {}
+StaticPopup_Show = function(key, count) popups[#popups + 1] = { key = key, count = count } end
+wipe = function(t) for k in pairs(t) do t[k] = nil end end
 GuildFriendsDB = { history = {}, nicks = {} }
 local send = function(kind, body)
-    if failSend then return false end
+    if failSend or locked then return false end
     local packet = kind .. "#G1#" .. body
     assert(#packet <= 250, "Oversized addon packet")
     packets[#packets + 1] = packet
     return true
 end
 local init = [[
-local send, secretValue, SYNC_LOCKED = ...
+local send, secretValue, SYNC_LOCKED, isLocked = ...
+local function chatLocked() return isLocked() end
 local SYNC_LOCKED_TEXT = "always on"
 local db = GuildFriendsDB
 local peers, rx = {}, {}
@@ -61,7 +66,7 @@ local function ownChatName() return UnitName("player") end
 ]]
 local build = assert(compile(init .. chatCode .. events .. commands
     .. "\nreturn onAddonMsg, syncGuildChat"))
-local onAddonMsg, syncGuildChat = build(send, secretValue, false) -- unlocked: the rollback path
+local onAddonMsg, syncGuildChat = build(send, secretValue, false, function() return locked end) -- unlocked: the rollback path
 frame.handler(nil, "PLAYER_LOGIN")
 assert(GuildFriendsDB.sync == false)
 local guildEvent = syncGuildChat
@@ -117,7 +122,21 @@ failSend = true
 guildEvent("Failed", "own-guid")
 assert(#GuildFriendsDB.history == before, "Failed send was added to history")
 failSend = false
-local _, lockedSync = build(send, secretValue, true)
+locked = true
+before = #packets
+guildEvent("In combat", "own-guid")
+guildEvent("Still fighting", "own-guid")
+assert(#packets == before and #timers == 1, "Locked messages were not held back")
+timers[1]()
+assert(#popups == 0 and #timers == 2, "Offered sending while chat was still locked")
+locked = false
+timers[2]()
+assert(#popups == 1 and popups[1].key == "THREECROWNSGUILD_SYNC" and popups[1].count == 2, "No send offer after the lock")
+StaticPopupDialogs.THREECROWNSGUILD_SYNC.OnAccept()
+assert(#packets == before + 2 and packets[before + 1]:find("In combat", 1, true), "Held messages were not sent on click")
+StaticPopupDialogs.THREECROWNSGUILD_SYNC.OnAccept()
+assert(#packets == before + 2, "Held messages were sent twice")
+local _, lockedSync = build(send, secretValue, true, function() return false end)
 frame.handler(nil, "PLAYER_LOGIN")
 GuildFriendsDB.sync = false
 SlashCmdList.THREECROWNSGUILD("sync off")

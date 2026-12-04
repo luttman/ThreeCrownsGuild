@@ -1,4 +1,4 @@
-## v1.1.2
+## Lite
 
-- Fixed endless channel join attempts and repeated password prompts when the channel password is wrong or you are banned.
-- The addon now tells you once. It tries again after Guild Info changes or after `/reload`.
+- Shared chat, the chat window with the member list, and LFM only.
+- Removes stats, deaths, level race, and map dots.

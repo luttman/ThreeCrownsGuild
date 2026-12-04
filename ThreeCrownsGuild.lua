@@ -55,8 +55,13 @@ local function myTag()
     return g and cfg.byName[g:lower()]
 end
 
+-- Forever can send the full name with a trailing realm or separate the surname with a hyphen.
+local function foreverName(name)
+    return name:match("^(%S+ [^%-]+)") or (name:gsub("^([^%-]+)%-([^%-]+).*$", "%1 %2"))
+end
+
 local function chatName(sender)
-    if isForever and addon and addon.ForeverName then return addon.ForeverName(sender) end
+    if isForever then return foreverName(sender) end
     return Ambiguate(sender, "none")
 end
 
@@ -686,20 +691,61 @@ local function onLFM(tag, name, body)
     announceLFM(clean(tag), name, tank, healer, dps, clean(dungeon), (clean(names):gsub(",", ", ")))
 end
 
-local function syncGuildChat(msg, guid)
-    if not db or not (SYNC_LOCKED or db.sync) or secret(msg) or secret(guid) or guid ~= UnitGUID("player") then return end
+-- Returns false only when a part could not be sent.
+local function sendGuildSync(msg)
     local tag = myTag()
-    if not tag or msg == "" then return end
+    if not tag or msg == "" then return true end
     local _, class = UnitClass("player")
     local payload = class .. ";" .. #msg .. ";" .. msg
     local size = 250 - #("G#" .. tag .. "#")
-    if size <= #(class .. ";" .. #msg .. ";") or #msg > 4096 then return end
+    if size <= #(class .. ";" .. #msg .. ";") or #msg > 4096 then return true end
     -- Split by bytes, then reassemble before display to preserve UTF-8 and links.
     for offset = 1, #payload, size do
-        if not send(offset == 1 and "G" or "g", payload:sub(offset, offset + size - 1)) then
-            print(("%s[TCG]|r Guild message could not be synced: %s"):format(GREEN, lastResult))
+        if not send(offset == 1 and "G" or "g", payload:sub(offset, offset + size - 1)) then return false end
+    end
+    return true
+end
+
+local function syncFailed()
+    print(("%s[TCG]|r Guild message could not be synced: %s"):format(GREEN, tostring(lastResult)))
+end
+
+-- The game blocks addon chat in combat, and only a click or a key press may send it afterwards,
+-- so held-back messages wait for a Send click once the lock ends.
+local pendingSync, PENDING_MAX = {}, 20
+local function offerPendingSync()
+    if not pendingSync[1] then return end
+    if chatLocked() then C_Timer.After(2, offerPendingSync); return end
+    StaticPopup_Show("THREECROWNSGUILD_SYNC", #pendingSync)
+end
+
+local function flushPendingSync()
+    while pendingSync[1] do
+        if not sendGuildSync(pendingSync[1]) then
+            if chatLocked() then C_Timer.After(2, offerPendingSync) else syncFailed(); wipe(pendingSync) end
             return
         end
+        tremove(pendingSync, 1)
+    end
+end
+
+StaticPopupDialogs.THREECROWNSGUILD_SYNC = {
+    text = "%d guild message(s) could not reach the other guilds during combat. Send them now?",
+    button1 = "Send", button2 = "Discard",
+    timeout = 0, whileDead = 1,
+    OnAccept = function() chatInput(flushPendingSync) end,
+    OnCancel = function() wipe(pendingSync) end,
+}
+
+local function syncGuildChat(msg, guid)
+    if not db or not (SYNC_LOCKED or db.sync) or secret(msg) or secret(guid) or guid ~= UnitGUID("player") then return end
+    if sendGuildSync(msg) then return end
+    if not chatLocked() then syncFailed(); return end
+    if #pendingSync >= PENDING_MAX then return end -- ponytail: drops past 20, raise if long fights need more
+    tinsert(pendingSync, msg)
+    if #pendingSync == 1 then
+        print(GREEN .. "[TCG]|r Chat is locked. You can send your guild messages to the other guilds after combat.")
+        C_Timer.After(2, offerPendingSync)
     end
 end
 
@@ -824,17 +870,14 @@ local function place()
     end
 end
 
--- One window, five tabs over three pages: chat (with the roster), stats (stats, deaths, level race), settings.
-local PAGE_OF = { chat = "chat", stats = "stats", deaths = "stats", race = "stats", settings = "settings" }
+-- One window, two tabs: chat (with the roster) and settings.
 local selectTab
 
 local function selectPage(key)
-    key = PAGE_OF[key] and key or "chat"
+    key = key == "settings" and key or "chat"
     f.key = key
-    for name, page in pairs(f.pages) do page:SetShown(name == PAGE_OF[key]) end
-    if PAGE_OF[key] == "stats" then
-        addon.ShowStats(key)
-    elseif key == "settings" then
+    for name, page in pairs(f.pages) do page:SetShown(name == key) end
+    if key == "settings" then
         addon.RefreshSettings()
     else
         ThreeCrownsGuild_Refresh(); refreshChat()
@@ -857,18 +900,16 @@ local function createUI()
     else
         lfmButton:SetPoint("RIGHT", f.close, "LEFT", -6, 0)
     end
-    local _, Select = skin.Tabs(f, { { "chat", "Chat", 56 }, { "stats", "Stats", 56 }, { "deaths", "Deaths", 60 },
-        { "race", "Level race", 80 }, { "settings", "Settings", 70 } }, selectPage, f.blizzard and 10 or 150, -7 - top)
+    local _, Select = skin.Tabs(f, { { "chat", "Chat", 56 }, { "settings", "Settings", 70 } }, selectPage, f.blizzard and 10 or 150, -7 - top)
     selectTab = Select
 
     f.pages = {}
-    for _, name in ipairs({ "chat", "stats", "settings" }) do
+    for _, name in ipairs({ "chat", "settings" }) do
         local page = CreateFrame("Frame", nil, f)
         page:SetPoint("TOPLEFT", 8, -40 - top); page:SetPoint("BOTTOMRIGHT", -8, 8)
         page:Hide()
         f.pages[name] = page
     end
-    addon.BuildStats(f.pages.stats, width)
     addon.BuildSettings(f.pages.settings)
 
     -- chat page, right: every guild with its online players
@@ -931,7 +972,7 @@ local function toggle(host)
     if f and f:IsShown() and (not host or dock == host) then f:Hide() else open(host) end
 end
 
-function addon.OpenWindow(key) -- "chat", "stats", "deaths", "race" or "settings"
+function addon.OpenWindow(key) -- "chat" or "settings"
     open()
     selectPage(key)
 end
@@ -946,7 +987,7 @@ local function attach(frame, host, oldTab)
     hooked[frame] = true
     local b = CreateFrame("Button", nil, frame)
     b:SetSize(22, 22)
-    b:SetNormalTexture("Interface\\AddOns\\ThreeCrownsGuild\\Media\\Logo")
+    b:SetNormalTexture("Interface\\AddOns\\ThreeCrownsGuildLite\\Media\\Logo")
     b:SetHighlightTexture("Interface\\Buttons\\ButtonHilight-Square", "ADD")
     if oldTab then
         b:SetPoint("TOPLEFT", host, "TOPLEFT", 62, -26)
@@ -1116,8 +1157,7 @@ StaticPopupDialogs.THREECROWNSGUILD_SYNC_RESET = {
     text = "ThreeCrownsGuild turned off automatic guild chat forwarding for your account.\n\n"
         .. "Type /tcg to open shared chat, or /tcg Hello! to send a message to connected guilds.\n\n"
         .. "Type /tcg sync on to forward your /g messages automatically.\n"
-        .. "Type /tcg help for more chat commands.\n"
-        .. "Type /tc stats to open the guild leaderboard.",
+        .. "Type /tcg help for more chat commands.",
     button1 = OKAY or "OK", timeout = 0, whileDead = 1, hideOnEscape = 1,
 }
 
@@ -1184,7 +1224,7 @@ ev:SetScript("OnEvent", function(_, event, ...)
         if addon and addon.RefreshMinimap then pcall(addon.RefreshMinimap) end
         if _G.FriendsFrame then pcall(FriendsFrame.HookScript, FriendsFrame, "OnShow", scan) end -- old Guild tab is built late
         local syncStatus = (SYNC_LOCKED or db.sync) and (GREEN .. "on") or "|cffff6060off"
-        print(GREEN .. "[TCG]|r Sync " .. syncStatus .. "|r. /tcg help for chat. /tc help for guild tools.")
+        print(GREEN .. "[TCG]|r Sync " .. syncStatus .. "|r. /tcg help for chat. /tc help for LFM.")
         if syncReset and not SYNC_LOCKED then StaticPopup_Show("THREECROWNSGUILD_SYNC_RESET") end
     elseif event == "PLAYER_LOGOUT" then
         send("X")
@@ -1197,9 +1237,8 @@ ev:SetScript("OnEvent", function(_, event, ...)
 end)
 
 SLASH_THREECROWNSGUILD1 = "/tcg"
--- Everything /tc does also works with /tcg, except hide and show: a chat message "show" must never
--- switch position sharing. Use /tc hide, /tc show, or the settings tab for those.
-local TOOLS = { who = true, status = true, roster = true, lfm = true, stats = true, deaths = true, race = true }
+-- These /tc commands also work with /tcg.
+local TOOLS = { who = true, status = true, roster = true, lfm = true }
 SlashCmdList.THREECROWNSGUILD = function(msg)
     msg = strtrim(msg)
     local command = msg:lower()
@@ -1231,9 +1270,9 @@ SlashCmdList.THREECROWNSGUILD = function(msg)
         print(SYNC_LOCKED and SYNC_LOCKED_TEXT
             or "/tcg sync on enables guild chat forwarding. /tcg sync off disables it.")
         print("Use /tcg tag, echo, or surname with on or off to change chat display settings.")
-        print("/tcg settings opens the settings tab. /tcg stats, deaths, or race open the stats tabs.")
-        print("/tcg window lists your chat windows for echoed chat. /tcg who, status, roster, lfm, pins, and share work as /tc does.")
-    elseif TOOLS[command] or command:match("^lfm%s") or command:match("^pins%s+%a+$") or command:match("^share%s+%a+$") then
+        print("/tcg settings opens the settings tab.")
+        print("/tcg window lists your chat windows for echoed chat. /tcg who, status, roster, and lfm work as /tc does.")
+    elseif TOOLS[command] or command:match("^lfm%s") then
         SlashCmdList.THREECROWNSGUILDTOOLS(msg)
     elseif msg == "" then
         chatInput(toggle)
@@ -1268,26 +1307,18 @@ SlashCmdList.THREECROWNSGUILDTOOLS = function(msg)
             .. " channelEcho=%d whispers out/in=%d/%d dropped(unknown guild)=%d roster=%d"):format(
             GREEN, tostring(cfg.channel), tostring(chanId()), tostring(myTag()), n, lastResult,
             rx.P or 0, rx.Q or 0, rx.R or 0, rx.C or 0, rx.G or 0, stats.channelEcho, stats.sent, stats.recv, stats.noConfig, members))
-        local mapStatus = addon and addon.GuildMapStatus and addon.GuildMapStatus()
-        if mapStatus then print(GREEN .. "[TCG]|r " .. mapStatus) end
     elseif command == "roster" then
         local names = {}
         for name in pairs(rosterCache) do names[#names + 1] = name end
         table.sort(names)
         print(("%s[TCG]|r channel members (%d): %s"):format(GREEN, #names, table.concat(names, ", ")))
     elseif command == "help" then
-        print(GREEN .. "[TCG]|r /tc stats opens guild stats. Use /tc deaths or /tc race to switch views.")
-        print("Outdoor position sharing with your guild is on by default. Use /tc hide to stop sharing or /tc show to resume.")
-        print("Guild map dots are on by default. Use /tc pins off to hide them or /tc pins on to show them.")
-        print("Use /tc status to check map settings and received positions.")
-        print("/tc share on or off controls stat sharing. /tc who refreshes the roster.")
+        print(GREEN .. "[TCG]|r /tc who refreshes the roster.")
         print("/tc lfm opens group finder. Use /tc lfm <dungeon> to send a request or /tc lfm on or off for notices.")
         print("/tc status and /tc roster show diagnostics. Use /tcg help for chat commands.")
-    elseif addon and addon.GuildCommand and addon.GuildCommand(command) then
-        return
     elseif key == "sync" or key == "tag" or key == "echo" or key == "surname" then
         SlashCmdList.THREECROWNSGUILD(msg)
     else
-        print(GREEN .. "[TCG]|r See /tc help for guild tools or /tcg help for chat.")
+        print(GREEN .. "[TCG]|r See /tc help for LFM or /tcg help for chat.")
     end
 end

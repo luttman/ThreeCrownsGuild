@@ -1,4 +1,4 @@
-package-as: ThreeCrownsGuild
+package-as: ThreeCrownsGuildLite
 
 manual-changelog:
   filename: CHANGELOG.md
