@@ -32,7 +32,7 @@ local Encoding = isForever and C_EncodingUtil
 local RegisterPrefix = (C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix) or RegisterAddonMessagePrefix
 local joinAt, lastAnnounce, lastQuery = 0, 0, 0
 local warmup, lastResult, rx = 3, "-", {} -- warmup: a few quick announces after joining (first ones can be dropped)
-local stats = { sent = 0, recv = 0, noConfig = 0, channelEcho = 0, channelRx = 0, mainRx = 0, channelSecret = 0, lastChannel = "-", lastNotice = "-", rejoins = 0 } -- shown by /tc status
+local stats = { sent = 0, recv = 0, noConfig = 0, channelEcho = 0, channelRx = 0, mainRx = 0, channelSecret = 0, lastChannel = "-", lastNotice = "-", rejoins = 0, locked = 0, linesHidden = 0, linesSecret = 0 } -- shown by /tc status
 local function debugPrint(text) -- only with the "Show debug text" setting
     if db and db.debug == true then print(GREEN .. "[TCG]|r " .. text) end
 end
@@ -182,7 +182,8 @@ local whisperNotices, whisperRetryAt = {}, {}
 local WHISPER_NOTICE_WINDOW, WHISPER_RETRY_DELAY = 5, 300
 local function whisper(target, kind, body)
     local tag = myTag()
-    if not tag or chatLocked() then return end
+    if not tag then return end
+    if chatLocked() then stats.locked = stats.locked + 1; return end
     local name, now = chatName(target), GetTime()
     if isForever then target = name end
     name = name:lower()
@@ -237,7 +238,7 @@ local function send(kind, body)
         if not presence then lastResult = kind .. "=" .. why end
         return false
     end
-    if chatLocked() then return fail("chat locked") end
+    if chatLocked() then stats.locked = stats.locked + 1; return fail("chat locked") end
     if not presence and not sendingFromInput then return fail("no player input") end
     local ids, tag = channelIds(), myTag()
     if not ids[1] then return fail("no channel") end
@@ -479,8 +480,9 @@ end
 if addon then addon.ChatWindowName, addon.SetChatWindow = chatWindowName, setChatWindow end
 
 local function render(rec)
-    return ("%s%s|Hplayer:%s|h%s%s%s|h: %s"):format(
-        GREEN, db.tag and ("[" .. rec.tag .. "] ") or "", rec.name, classColor(rec.class), nick(rec.name), GREEN, rec.msg)
+    return ("%s%s%s|Hplayer:%s|h%s%s%s|h: %s"):format(
+        rec.missed and "|cff999999(missed) " or "", GREEN, db.tag and ("[" .. rec.tag .. "] ") or "", rec.name,
+        classColor(rec.class), nick(rec.name), GREEN, rec.msg)
 end
 
 refreshChat = function()
@@ -490,8 +492,9 @@ refreshChat = function()
     ThreeCrownsGuild_SyncBar()
 end
 
-local function addChat(tag, name, class, msg, guildMessage)
-    local rec = { tag = tag, name = name, class = class, msg = msg }
+-- missedAge: seconds ago the line was written, for a line a guildmate caught us up on
+local function addChat(tag, name, class, msg, guildMessage, missedAge)
+    local rec = { tag = tag, name = name, class = class, msg = msg, t = GetTime() - (missedAge or 0), missed = missedAge and true or nil }
     tinsert(db.history, rec)
     while #db.history > HISTORY_MAX do tremove(db.history, 1) end
     if chat then chat:AddMessage(render(rec)); ThreeCrownsGuild_SyncBar() end
@@ -847,6 +850,68 @@ do
     end
 end
 
+-- Catch-up: when the game locks chat (battleground, boss fight) we cannot read what others write.
+-- Afterwards we ask one player who has the new version (kind H, "N seconds") and they whisper back
+-- up to 20 lines from their own history (kind h, "age;tag;CLASS;name;text").
+local CATCHUP_MAX, CATCHUP_TEXT = 20, 150
+local lastAnswer, catchUp = {}, nil
+
+local function answerCatchUp(sender, name, body)
+    local seconds = tonumber(body)
+    if not (db and seconds) or seconds <= 0 or chatLocked() then return end
+    if GetTime() - (lastAnswer[name] or -math.huge) < 60 then return end
+    lastAnswer[name] = GetTime()
+    seconds = math.min(seconds, 1800)
+    local now, lines = GetTime(), {}
+    for i = #db.history, 1, -1 do
+        local rec = db.history[i]
+        local age = rec.t and now - rec.t
+        if age and age >= 0 and age <= seconds and not rec.missed and rec.name ~= name then
+            tinsert(lines, 1, rec)
+            if #lines >= CATCHUP_MAX then break end
+        end
+    end
+    for i, rec in ipairs(lines) do
+        C_Timer.After(i * 0.4, function()
+            local msg = #rec.msg > CATCHUP_TEXT and rec.msg:sub(1, CATCHUP_TEXT) or rec.msg
+            whisper(sender, "h", ("%d;%s;%s;%s;%s"):format(math.floor(math.max(0, GetTime() - rec.t)), clean(rec.tag), clean(rec.class), clean(rec.name), msg))
+        end)
+    end
+end
+
+local function receiveMissed(name, body)
+    if not (db and catchUp and catchUp.from == name:lower() and GetTime() < catchUp.untilTime) then return end
+    local age, tag, class, who, msg = strsplit(";", body or "", 5)
+    age = tonumber(age)
+    if not (age and tag and class and who and msg) or age < 0 or age > 1800 or #msg > 250 or catchUp.count >= CATCHUP_MAX then return end
+    local at = GetTime() - age
+    for _, rec in ipairs(db.history) do -- already seen before the lock
+        if rec.name == who and rec.msg == msg and (not rec.t or math.abs(rec.t - at) < 60) then return end
+    end
+    catchUp.count = catchUp.count + 1
+    addChat(clean(tag), clean(who), clean(class), msg, nil, age)
+end
+
+local function requestCatchUp(seconds)
+    local candidates = {}
+    for _, p in pairs(peers) do
+        if p.version and p.from and GetTime() - p.seen < EXPIRE then candidates[#candidates + 1] = p.from end
+    end
+    if not candidates[1] then
+        print(GREEN .. "[TCG]|r Chat was locked, but nobody with the new version is online to tell you what you missed.")
+        return
+    end
+    local target = candidates[math.random(#candidates)]
+    local started = { from = chatName(target):lower(), untilTime = GetTime() + 60, count = 0 }
+    catchUp = started
+    whisper(target, "H", tostring(math.floor(seconds)))
+    print(("%s[TCG]|r Chat was locked for %d min. Asking %s what you missed..."):format(
+        GREEN, math.max(1, math.floor(seconds / 60 + 0.5)), chatName(target)))
+    C_Timer.After(15, function()
+        if catchUp == started and started.count == 0 then print(GREEN .. "[TCG]|r Nobody sent back any missed lines.") end
+    end)
+end
+
 local guildParts, channelParts = {}, {}
 local function onAddonMsg(text, sender, fromChannelChat)
     local kind, tag, body = strsplit("#", text, 3)
@@ -884,6 +949,12 @@ local function onAddonMsg(text, sender, fromChannelChat)
         return
     elseif kind == "L" then
         onLFM(tag, name, body)
+        return
+    elseif kind == "H" then
+        answerCatchUp(sender, name, body)
+        return
+    elseif kind == "h" then
+        receiveMissed(name, body)
         return
     elseif kind == "C" then
         local class, msg = strsplit(";", body or "", 2)
@@ -1196,8 +1267,48 @@ local function reloadConfig()
     cfg = c
 end
 
+local hookChatWindows
+
+-- When the lock ends after at least 30 s, refresh who is online, then ask one player what we missed.
+local lockSince
+local function trackLockdown()
+    if chatLocked() then lockSince = lockSince or GetTime(); return end
+    if not lockSince then return end
+    local seconds = GetTime() - lockSince
+    lockSince = nil
+    if seconds < 30 or not myTag() then return end
+    lastQuery = 0
+    requestWho() -- the answers (kind R) bring the players back into our list, with their versions
+    C_Timer.After(8, function() requestCatchUp(seconds + 10) end)
+end
+
+-- In a battleground or arena the game hides chat text from addons, so we cannot drop our own lines
+-- there. Our channels leave the chat windows for as long as we are inside, and come back afterwards.
+local channelsRemoved = false
+local function updateChannelsInChat()
+    if not cfg.channel then return end
+    local ok, _, kind = pcall(IsInInstance)
+    local remove = ok and kind == "pvp" and not (db and db.debug == true)
+    if remove == channelsRemoved then return end
+    channelsRemoved = remove
+    for _, name in ipairs({ cfg.channel, MAIN_CHANNEL }) do
+        if remove then
+            for i = 1, NUM_CHAT_WINDOWS do
+                local frame = _G["ChatFrame" .. i]
+                if frame and frame.RemoveChannel then frame:RemoveChannel(name)
+                elseif ChatFrame_RemoveChannel then ChatFrame_RemoveChannel(frame, name) end
+            end
+        else
+            showInChat(name)
+        end
+    end
+end
+
 local function tick()
     if configReloadPending then reloadConfig() end
+    hookChatWindows()
+    updateChannelsInChat()
+    trackLockdown()
     local now = GetTime()
     for name, notice in pairs(whisperNotices) do
         if notice.expires <= now then whisperNotices[name] = nil end
@@ -1284,17 +1395,69 @@ if StaticPopup_Show and StaticPopup_Hide and hooksecurefunc then
 end
 
 -- keep the transport channel out of the normal chat frames
--- Join and leave notices can lack the base name, so also match "7. Name" and the channel number.
-local function hideChannel(_, _, ...)
+local hideChannelNow
+-- Join and leave notices can lack the base name, so also match "7. Name", the channel number and,
+-- for notices (not chat lines), any argument that names one of our channels.
+local lastFilterArgs = "-" -- /tc trace: the last notice we did not recognize, to see how the client sends it
+local function hideChannel(ev, _, _, ...)
+    local hidden = hideChannelNow(ev, ...)
+    if hidden then stats.linesHidden = stats.linesHidden + 1 end
+    return hidden
+end
+function hideChannelNow(ev, ...)
     if db and db.debug == true then return false end
     local full, number, base = select(4, ...), select(8, ...), select(9, ...)
     if channelKind(base) then return true end
     if type(full) == "string" and not secret(full) and channelKind((full:gsub("^%d+%.%s*", ""))) then return true end
-    return type(number) == "number" and not secret(number) and number > 0 and (number == chanId() or number == mainId())
+    if type(number) == "number" and not secret(number) and number > 0 and (number == chanId() or number == mainId()) then return true end
+    if ev ~= "CHAT_MSG_CHANNEL" and cfg.channel then
+        local mine, parts = cfg.channel:lower(), {}
+        for n = 1, 9 do
+            local v = select(n, ...)
+            if type(v) == "string" and not secret(v) then
+                local text = v:lower()
+                if text:find(mine, 1, true) or text:find(MAIN_CHANNEL:lower(), 1, true) then return true end
+            end
+            parts[n] = secret(v) and "?" or tostring(v)
+        end
+        lastFilterArgs = ev:gsub("^CHAT_MSG_", "") .. ":" .. table.concat(parts, "|")
+    end
+    return false
 end
+-- Some clients ignore the filters above for these lines, so chat windows also drop a line that
+-- starts like a line of our channels ("[7. Name]") when it is printed. Debug text shows them again.
+local function ourChannelLine(text)
+    if not cfg.channel then return false end
+    local lower = text:lower()
+    for _, name in ipairs({ cfg.channel, MAIN_CHANNEL }) do
+        if lower:find("%[%d+%.%s*" .. name:lower():gsub("%W", "%%%0") .. "%]") then return true end
+    end
+    return false
+end
+
+function hookChatWindows()
+    local frames = { DEFAULT_CHAT_FRAME }
+    for i = 1, NUM_CHAT_WINDOWS do frames[#frames + 1] = _G["ChatFrame" .. i] end
+    for _, frame in ipairs(frames) do
+        if type(frame) == "table" and frame.AddMessage and not frame.tcgHooked then
+            frame.tcgHooked = true
+            local original = frame.AddMessage
+            frame.AddMessage = function(self, text, ...)
+                if secret(text) then
+                    stats.linesSecret = stats.linesSecret + 1
+                elseif type(text) == "string" and not (db and db.debug == true) and ourChannelLine(text) then
+                    stats.linesHidden = stats.linesHidden + 1
+                    return
+                end
+                return original(self, text, ...)
+            end
+        end
+    end
+end
+
 local AddMessageEventFilter = (ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter) or ChatFrame_AddMessageEventFilter
 for _, ev in ipairs({ "CHAT_MSG_CHANNEL", "CHAT_MSG_CHANNEL_NOTICE", "CHAT_MSG_CHANNEL_JOIN", "CHAT_MSG_CHANNEL_LEAVE" }) do
-    AddMessageEventFilter(ev, hideChannel)
+    AddMessageEventFilter(ev, function(...) return hideChannel(ev, ...) end)
 end
 if ERR_CHAT_PLAYER_NOT_FOUND_S then
     local before, after = ERR_CHAT_PLAYER_NOT_FOUND_S:match("^(.-)%%s(.*)$")
@@ -1390,7 +1553,7 @@ ev:SetScript("OnEvent", function(_, event, ...)
             if not configured then stats.noConfig = stats.noConfig + 1 end
             -- The channel roster the client gives us is incomplete, so it is not used as a filter:
             -- a configured guild tag and a known presence kind are enough.
-            if configured and (kind == "P" or kind == "R" or kind == "Q" or kind == "X") then
+            if configured and (kind == "P" or kind == "R" or kind == "Q" or kind == "X" or kind == "H" or kind == "h") then
                 onAddonMsg(text, sender)
             end
         end
@@ -1436,7 +1599,7 @@ end)
 
 SLASH_THREECROWNSGUILD1 = "/tcg"
 -- These /tc commands also work with /tcg.
-local TOOLS = { who = true, status = true, roster = true, lfm = true, versions = true }
+local TOOLS = { who = true, status = true, roster = true, lfm = true, versions = true, blocked = true }
 SlashCmdList.THREECROWNSGUILD = function(msg)
     msg = strtrim(msg)
     local command = msg:lower()
@@ -1508,8 +1671,14 @@ SlashCmdList.THREECROWNSGUILDTOOLS = function(msg)
         print(("%s[TCG]|r channel events ours/secret=%d/%d last=%s lfm=%d notice=%s active=%s rejoins=%d"):format(
             GREEN, stats.channelRx, stats.channelSecret, stats.lastChannel, rx.L or 0, stats.lastNotice,
             tostring(channelActive()), stats.rejoins))
-        print(("%s[TCG]|r main channel=%s mainRx=%d (the backup is the channel from Guild Info)"):format(
-            GREEN, tostring(mainId()), stats.mainRx))
+        print(("%s[TCG]|r main channel=%s mainRx=%d (the backup is the channel from Guild Info)"
+            .. " blocked by the game: hidden events=%d, sends=%d"):format(
+            GREEN, tostring(mainId()), stats.mainRx, stats.channelSecret, stats.locked))
+    elseif command == "blocked" then
+        local ok, _, kind = pcall(IsInInstance)
+        print(("%s[TCG]|r chat lockdown now=%s, instance=%s | channel events the game hid from us=%d | sends the game blocked=%d"
+            .. " | lines we hid=%d, lines we could not read=%d"):format(GREEN, tostring(chatLocked() and true or false),
+            tostring(ok and kind or "?"), stats.channelSecret, stats.locked, stats.linesHidden, stats.linesSecret))
     elseif command == "versions" then
         local list = {}
         for name, p in pairs(peers) do list[#list + 1] = ("%s %s"):format(name, p.version and ("v" .. p.version) or "unknown (old?)") end
@@ -1517,6 +1686,7 @@ SlashCmdList.THREECROWNSGUILDTOOLS = function(msg)
         print(("%s[TCG]|r versions: you v%s%s"):format(GREEN, myVersion(), list[1] and (", " .. table.concat(list, ", ")) or ""))
     elseif command == "trace" then
         print(GREEN .. "[TCG]|r trace: " .. (trace[1] and table.concat(trace, " ") or "-"))
+        print(GREEN .. "[TCG]|r last notice not hidden: " .. lastFilterArgs)
     elseif command == "roster" then
         local names = {}
         for name in pairs(rosterCache) do names[#names + 1] = name end
@@ -1525,7 +1695,7 @@ SlashCmdList.THREECROWNSGUILDTOOLS = function(msg)
     elseif command == "help" then
         print(GREEN .. "[TCG]|r /tc who refreshes the roster.")
         print("/tc lfm opens group finder. Use /tc lfm <dungeon> to send a request or /tc lfm on or off for notices.")
-        print("/tc status, /tc roster and /tc versions show diagnostics. Use /tcg help for chat commands.")
+        print("/tc status, /tc roster, /tc versions and /tc blocked show diagnostics. Use /tcg help for chat commands.")
     elseif key == "debug" and (val == "on" or val == "off") then
         db.debug = val == "on"
         if addon and addon.RefreshSettings then addon.RefreshSettings() end
