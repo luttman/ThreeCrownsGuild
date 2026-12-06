@@ -9,6 +9,7 @@ local options = {
     { "alsoDefault", "Also print it in the default chat window" },
     { "lfm", "Show looking-for-more notices" },
     { "minimapButton", "Show the minimap button" },
+    { "debug", "Show debug text" },
 }
 local perColumn = math.ceil(#options / 2)
 

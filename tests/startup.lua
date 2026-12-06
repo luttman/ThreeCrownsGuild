@@ -12,9 +12,9 @@ for _, client in ipairs({ "forever", "tbc" }) do
     local filters, frames, output, sent, whispers, popups = {}, {}, {}, {}, {}, {}
     local roster = { client == "forever" and "Anna Andersson-Forever" or "Anna-Realm", "Bob-Realm" }
     local selected = 1
-    local ticker, removedChannel
+    local ticker, addedChannel, channelActive
     local hardwareInput, blockedCalls = false, 0
-    local time, channelID = 0, 0
+    local time, channelID, mainChannelID = 0, 0, 0
     local inCombat, chatLocked, guildInfoReads = false, false, 0
     local env = setmetatable({}, { __index = _G })
     env._G = env
@@ -22,9 +22,11 @@ for _, client in ipairs({ "forever", "tbc" }) do
     env.SlashCmdList = {}
     env.OKAY = client == "forever" and "Okay" or nil
     env.StaticPopupDialogs = {}
-    local hiddenPopups = 0
+    local hiddenPopups, joinPopups = 0, 0
     env.StaticPopup_Show = function(key)
-        if key ~= "CHAT_CHANNEL_PASSWORD" then popups[#popups + 1] = assert(env.StaticPopupDialogs[key]) end
+        if key == "THREECROWNSGUILD_JOIN" then
+            joinPopups = joinPopups + 1
+        elseif key ~= "CHAT_CHANNEL_PASSWORD" then popups[#popups + 1] = assert(env.StaticPopupDialogs[key]) end
     end
     env.StaticPopup_Hide = function(key) if key == "CHAT_CHANNEL_PASSWORD" then hiddenPopups = hiddenPopups + 1 end end
     env.ERR_CHAT_PLAYER_NOT_FOUND_S = "No player named '%s' is currently playing."
@@ -45,10 +47,13 @@ for _, client in ipairs({ "forever", "tbc" }) do
     else
         env.GetGuildInfoText = getInfoText
     end
-    env.GetChannelName = function() return channelID end
+    env.GetChannelName = function(name)
+        if name == "Threecrownsgchat2" then return mainChannelID end
+        return channelID
+    end
     env.GetNumDisplayChannels = function() return 3 end
     env.GetChannelDisplayInfo = function(index)
-        if index == 3 then return "TestChannel", false, false, 5, #roster end
+        if index == 3 then return "TestChannel", false, false, 5, #roster, channelActive end
         return "OtherChannel", false, false, index, 1
     end
     env.GetSelectedDisplayChannel = function() return selected end
@@ -72,8 +77,14 @@ for _, client in ipairs({ "forever", "tbc" }) do
         parts[#parts + 1] = text
         return unpack(parts)
     end
-    local joins = {}
-    env.JoinChannelByName = function(channel, password) joins[#joins + 1] = { channel = channel, password = password } end
+    local joins, mainJoins, sentTo = {}, 0, {}
+    env.JoinChannelByName = function(channel, password, frameID)
+        assert(frameID, "JoinChannelByName needs a chat window like /join")
+        if channel == "Threecrownsgchat2" then mainJoins = mainJoins + 1; return end
+        joins[#joins + 1] = { channel = channel, password = password }
+    end
+    local leaves = 0
+    env.LeaveChannelByName = function() leaves = leaves + 1 end
     env.UIParent, env.InCombatLockdown = {}, function() return inCombat end
     local worldClick
     env.WorldFrame = { HookScript = function(_, name, handler) if name == "OnMouseDown" then worldClick = handler end end }
@@ -113,13 +124,15 @@ for _, client in ipairs({ "forever", "tbc" }) do
             error("Protected channel send outside player input")
         end
         if distribution == "GUILD" or distribution == "WHISPER" then return end
-        assert(distribution == "CHANNEL" and language == nil and target == 5 and #message <= 254)
+        assert(distribution == "CHANNEL" and language == nil and (target == 5 or target == 6) and #message <= 254)
+        sentTo[#sentTo + 1] = target
         assert(message:match(client == "forever" and "^GF1[@+%-][%w+/=]+$" or "^GF1#"))
         sent[#sent + 1] = message
     end
     if client == "forever" then
         env.ChatFrameUtil = { AddMessageEventFilter = registerFilter }
-        env.ChatFrame1.RemoveChannel = function(_, channel) removedChannel = channel end
+        env.ChatFrame1.RemoveChannel = function() error("removed the channel from a chat window") end
+        env.DEFAULT_CHAT_FRAME.AddChannel = function(_, channel) addedChannel = channel end
         env.C_ChatInfo.SendChatMessage = sendChatMessage
         local encoded, count = {}, 0
         env.C_EncodingUtil = {
@@ -134,7 +147,8 @@ for _, client in ipairs({ "forever", "tbc" }) do
         }
     else
         env.ChatFrame_AddMessageEventFilter = registerFilter
-        env.ChatFrame_RemoveChannel = function(_, channel) removedChannel = channel end
+        env.ChatFrame_RemoveChannel = function() error("removed the channel from a chat window") end
+        env.ChatFrame_AddChannel = function(_, channel) addedChannel = channel end
         env.SendChatMessage = sendChatMessage
     end
     env.hooksecurefunc = function(target, key, callback)
@@ -170,7 +184,7 @@ for _, client in ipairs({ "forever", "tbc" }) do
     env.SlashCmdList.THREECROWNSGUILD("sync on")
     assert(env.GuildFriendsDB.sync == true, client)
     env.SlashCmdList.THREECROWNSGUILDTOOLS("status")
-    assert(#output == 4 and output[4]:find("guildTag="), client)
+    assert(#output == 6 and output[4]:find("guildTag=") and output[5]:find("channel events ours/secret=0/0", 1, true), client)
     frame.handler(frame, "GUILD_ROSTER_UPDATE")
     assert(guildInfoReads == 1, client)
     inCombat = true
@@ -181,14 +195,36 @@ for _, client in ipairs({ "forever", "tbc" }) do
     ticker()
     assert(guildInfoReads == 1 and filters.CHAT_MSG_CHANNEL(nil, nil,
         nil, nil, nil, nil, nil, nil, nil, nil, "TestChannel"), client .. ": lockdown lost the last config")
+    -- join notices carry the channel only as "5. Name" or as a number
+    assert(filters.CHAT_MSG_CHANNEL_JOIN(nil, nil, "", "Bob", "", "5. TestChannel"), client .. ": join notice with a numbered name was shown")
+    assert(filters.CHAT_MSG_CHANNEL_JOIN(nil, nil, "", "Bob", "", "6. Threecrownsgchat2"), client .. ": main channel join notice was shown")
+    assert(not filters.CHAT_MSG_CHANNEL_JOIN(nil, nil, "", "Bob", "", "2. Trade"), client .. ": hid a join notice of another channel")
+    local savedID = channelID
+    channelID = 5
+    assert(filters.CHAT_MSG_CHANNEL_JOIN(nil, nil, "", "Bob", "", "", "", "", "", 5), client .. ": join notice with only the channel number was shown")
+    channelID = savedID
+    env.SlashCmdList.THREECROWNSGUILDTOOLS("debug on")
+    assert(not filters.CHAT_MSG_CHANNEL(nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, "TestChannel"),
+        client .. ": /tc debug on still hides the channel")
+    assert(addon.GetSetting("debug") == true, client .. ": /tc debug on did not set the debug text setting")
+    env.SlashCmdList.THREECROWNSGUILDTOOLS("debug off")
+    assert(addon.GetSetting("debug") == false, client .. ": debug text is not off after /tc debug off")
+    output[#output], output[#output - 1], output[#output - 2] = nil, nil, nil
     chatLocked = false
     time = 20
     ticker()
-    assert(guildInfoReads == 2 and removedChannel == "TestChannel", client .. ": deferred config was not applied")
+    assert(guildInfoReads == 2, client .. ": deferred config was not applied")
     -- login join: waits for the join delay, uses the configured channel and password, retries until it works
+    assert(joinPopups > 0, client .. ": no Join button after a join that did not work")
+    env.StaticPopupDialogs.THREECROWNSGUILD_JOIN.OnAccept()
+    assert(#joins == 2, client .. ": the Join button did not join")
+    table.remove(joins)
     assert(#joins == 1 and joins[1].channel == "TestChannel" and joins[1].password == "pw",
         client .. ": did not join the configured channel with its password exactly once after the delay")
     time = 30
+    ticker()
+    assert(#joins == 1, client .. ": a failed join was retried too soon")
+    time = 40 -- the retry delay doubles after each failure
     ticker()
     assert(#joins == 2 and joins[2].channel == "TestChannel" and joins[2].password == "pw",
         client .. ": a failed join was not retried with the password")
@@ -235,6 +271,13 @@ for _, client in ipairs({ "forever", "tbc" }) do
     assert(#joins == 6, client .. ": a stray notice blocked the join")
     time = 70
     channelID = 5
+    -- a listed channel the server never confirmed is left and joined again, at most once a minute
+    channelActive = false
+    ticker()
+    assert(leaves == 1 and #joins == 7 and joins[7].password == "pw", client .. ": an inactive channel was not rejoined")
+    ticker()
+    assert(leaves == 1 and #joins == 7, client .. ": an inactive channel was rejoined too often")
+    channelActive = nil
     hardwareInput = true
     local beforeHelp, firstHelpLine = #sent, #output + 1
     env.SlashCmdList.THREECROWNSGUILD("help")
@@ -273,6 +316,7 @@ for _, client in ipairs({ "forever", "tbc" }) do
         local ownInfo = guildInfo
         guildInfo = "TCGc:TestChannel:pw\nTCGp:Test Guild:G9" -- now the same packets come from another guild
         frame.handler(frame, "GUILD_ROSTER_UPDATE")
+        time = time + 5 -- the duplicate filter only drops the same line within 2 s
         for i = 2, #sent do receive("TestChannel", sent[i]) end
         assert(#history == 3 and history[3].msg == msg and history[3].name == "Bob Realm", "Guild sync changed the text")
         guildInfo = ownInfo
@@ -281,8 +325,15 @@ for _, client in ipairs({ "forever", "tbc" }) do
         ticker()
         assert(#sent == initialSent + 3 and blockedCalls == 0 and #whispers > 0, "Idle Forever presence must whisper")
         env.SlashCmdList.THREECROWNSGUILDTOOLS("status")
-        assert(output[#output]:find("lastSend=g=submitted", 1, true) and output[#output]:find("channelEcho=1", 1, true),
+        assert(output[#output - 2]:find("lastSend=g=submitted", 1, true) and output[#output - 2]:find("channelEcho=1", 1, true) and output[#output - 1]:find("last=", 1, true),
             "Presence hid the channel result or the channel echo was not counted")
+        local joined, checked = 0, 0
+        for _, line in ipairs(output) do
+            if line:find("Joined backup channel", 1, true) then joined = joined + 1 end
+            if line:find("Channel check OK", 1, true) then checked = checked + 1 end
+        end
+        assert(joined == 0 and checked == 0, "Join or channel check text shown without the debug setting")
+        assert(addedChannel == "TestChannel", "The joined channel was not kept in a chat window")
         local filter = assert(filters.CHAT_MSG_SYSTEM)
         local offline = env.ERR_CHAT_PLAYER_NOT_FOUND_S:format("Bob Realm")
         assert(filter(nil, nil, offline) and filter(nil, nil, offline), "Background whisper notice was shown")
@@ -402,6 +453,26 @@ for _, client in ipairs({ "forever", "tbc" }) do
         worldClick()
         hardwareInput = false
         assert(#sent == channelBefore + 1, "Input announced twice within the heartbeat")
+    end
+
+    if client == "forever" then
+        -- the input hook only runs the channel check; presence stays on whispers
+        local keyFrame
+        for _, candidate in ipairs(frames) do
+            if candidate.scripts and candidate.scripts.OnKeyDown then keyFrame = candidate end
+        end
+        assert(keyFrame and worldClick, "Input hooks were not installed on Forever")
+        local channelBefore = #sent
+        time = time + 400
+        hardwareInput = true
+        keyFrame.scripts.OnKeyDown(keyFrame, "W") -- may start the channel check: one channel message
+        assert(#sent <= channelBefore + 1, "Forever sent more than the channel check")
+        local afterCheck = #sent
+        time = time + 400
+        keyFrame.scripts.OnKeyDown(keyFrame, "W")
+        worldClick()
+        hardwareInput = false
+        assert(#sent == afterCheck, "Forever announced on the channel after the channel check")
     end
 
     -- LFM: a centered notice for incoming requests, role detection on send
@@ -627,7 +698,62 @@ for _, client in ipairs({ "forever", "tbc" }) do
     env.SlashCmdList.THREECROWNSGUILD("sync on")
     frame.handler(frame, "PLAYER_LOGIN")
     assert(env.GuildFriendsDB.sync == true and #popups == 1, client .. ": sync opt-in did not survive login")
-    assert(#joins == 6, client .. ": rejoined a channel it was already in")
+    assert(#joins == 7, client .. ": rejoined a channel it was already in")
+
+    -- the online status carries the version; a status without one is an older version
+    do
+        local function packet(text)
+            return client == "forever" and "GF1@" .. env.C_EncodingUtil.EncodeBase64(text) or "GF1#" .. text
+        end
+        receive("TestChannel", packet("P#G2#70;MAGE;Zone;v1.2.3"), "Bob-Realm")
+        receive("TestChannel", packet("P#G2#60;PRIEST;Old Zone"), "Eve-Realm")
+        env.SlashCmdList.THREECROWNSGUILDTOOLS("versions")
+        local text = output[#output]
+        assert(text:find("you vdev", 1, true) and text:find("v1.2.3", 1, true) and text:find("unknown (old?)", 1, true),
+            client .. ": /tc versions did not list the versions: " .. tostring(text))
+    end
+
+    -- main + backup: the main channel is built in, Guild Info's channel stays as the backup
+    do
+        local history = env.GuildFriendsDB.history
+        mainChannelID = 6
+        time = time + 40
+        local linesBefore = #output
+        env.GuildFriendsDB.debug = true
+        ticker()
+        local joinedMain = false
+        for i = linesBefore + 1, #output do
+            if output[i]:find("Joined main channel (/6)", 1, true) then joinedMain = true end
+        end
+        env.GuildFriendsDB.debug = false
+        assert(joinedMain, client .. ": no debug notice for the main channel")
+        -- a message goes out on both channels
+        local sentBefore = #sent
+        hardwareInput = true
+        env.SlashCmdList.THREECROWNSGUILD("Hello both")
+        hardwareInput = false
+        assert(#sent == sentBefore + 2 and sentTo[#sentTo] ~= sentTo[#sentTo - 1],
+            client .. ": the message was not sent on both channels")
+        -- the same line from another guild arrives on both channels: shown once
+        local function line(text)
+            return client == "forever" and "GF1@" .. env.C_EncodingUtil.EncodeBase64(text) or "GF1#" .. text
+        end
+        time = time + 5
+        local count = #history
+        receive("Threecrownsgchat2", line("C#G2#MAGE;Hi twice"), "Bob-Realm")
+        receive("TestChannel", line("C#G2#MAGE;Hi twice"), "Bob-Realm")
+        assert(#history == count + 1, client .. ": a line from both channels was shown twice or not at all")
+        -- only the backup works (an older version, or the main channel is blocked): still received and sent
+        time = time + 5
+        receive("TestChannel", line("C#G2#MAGE;Backup only"), "Bob-Realm")
+        assert(#history == count + 2, client .. ": a line from the backup channel was lost")
+        mainChannelID = 0
+        sentBefore = #sent
+        hardwareInput = true
+        env.SlashCmdList.THREECROWNSGUILD("Hello backup")
+        hardwareInput = false
+        assert(#sent == sentBefore + 1 and sentTo[#sentTo] == 5, client .. ": sending without the main channel failed")
+    end
 
     -- the shipped, locked build: on for everyone, saved choice kept, no way to turn it off
     local lockedChunk = assert(compile(lockedSource))

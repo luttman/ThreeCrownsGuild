@@ -55,7 +55,7 @@ local send, secretValue, SYNC_LOCKED, isLocked = ...
 local function chatLocked() return isLocked() end
 local SYNC_LOCKED_TEXT = "always on"
 local db = GuildFriendsDB
-local peers, rx = {}, {}
+local peers, rx, trace = {}, {}, {}
 local GREEN, HISTORY_MAX, JOIN_DELAY, PFX = "|cff40ff40", 200, 15, "GF1"
 local function myTag() return "G1" end
 local function render(rec) return rec.msg end

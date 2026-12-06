@@ -19,6 +19,8 @@ TCGp:Guild Two:G2
 
 Include one `TCGp` line per guild, including your own. A single guild needs only its own line.
 
+The addon uses two channels with the same password: the channel from the `TCGc` line (the backup, which older versions use) and a built-in main channel, `Threecrownsgchat2`. It sends on both and listens on both, and shows each message once. If one channel stops working, the other still carries chat. Run `/tc status` to see which channels you are in.
+
 ## Commands
 
 | Command | Action |

@@ -11,8 +11,8 @@ local _, addon = ...
 --   TCGp:Guild Name:TAG        (one line per guild, including your own)
 -- Chat travels through the hidden channel. Idle presence uses addon whispers.
 -- Message: <kind>#<tag>#<body>
---   C chat (CLASS;text) | P presence (level;CLASS;zone) | Q "who is online?" | X logout
-local PFX, HEARTBEAT, EXPIRE, JOIN_DELAY, HISTORY_MAX = "GF1", 240, 600, 15, 200
+--   C chat (CLASS;text) | P presence (level;CLASS;zone;vVERSION) | Q "who is online?" | X logout
+local PFX, HEARTBEAT, EXPIRE, JOIN_DELAY, HISTORY_MAX = "GF1", 240, 600, 5, 200
 local ENCODED_CHUNK = 248 -- leaves room for the marker and splits Base64 on a four-byte boundary
 local GREEN = "|cff40ff40"
 -- Guild chat forwarding is forced on. Set to false to let players turn it off again: their saved
@@ -32,7 +32,15 @@ local Encoding = isForever and C_EncodingUtil
 local RegisterPrefix = (C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix) or RegisterAddonMessagePrefix
 local joinAt, lastAnnounce, lastQuery = 0, 0, 0
 local warmup, lastResult, rx = 3, "-", {} -- warmup: a few quick announces after joining (first ones can be dropped)
-local stats = { sent = 0, recv = 0, noConfig = 0, channelEcho = 0 } -- shown by /tc status
+local stats = { sent = 0, recv = 0, noConfig = 0, channelEcho = 0, channelRx = 0, mainRx = 0, channelSecret = 0, lastChannel = "-", lastNotice = "-", rejoins = 0 } -- shown by /tc status
+local function debugPrint(text) -- only with the "Show debug text" setting
+    if db and db.debug == true then print(GREEN .. "[TCG]|r " .. text) end
+end
+local trace = {} -- /tc trace: what we did and what the server answered, with seconds since login
+local function note(text)
+    trace[#trace + 1] = ("%s@%d"):format(text, GetTime() - (trace.start or GetTime()))
+    if #trace > 16 then table.remove(trace, 1) end
+end
 local f, chat -- UI, created on first open
 
 local function parseConfig(text)
@@ -81,6 +89,30 @@ local function chanId()
     return nil
 end
 
+-- The main channel is built in. Guild Info's channel stays as the backup that older versions still use.
+-- We use both: send on both, listen on both, and show each message once.
+local MAIN_CHANNEL = "Threecrownsgchat2"
+local function mainId()
+    if not cfg.channel or cfg.channel:lower() == MAIN_CHANNEL:lower() then return nil end
+    local id = GetChannelName(MAIN_CHANNEL)
+    if id and id > 0 then return id end
+    return nil
+end
+
+local function channelIds() -- every channel we are in, without duplicates
+    local ids, a, b = {}, chanId(), mainId()
+    if b then ids[#ids + 1] = b end
+    if a and a ~= b then ids[#ids + 1] = a end
+    return ids
+end
+
+local function channelKind(name) -- "backup" (Guild Info), "main" or nil
+    if secret(name) or type(name) ~= "string" or not cfg.channel then return nil end
+    name = name:lower()
+    if name == cfg.channel:lower() then return "backup" end
+    if name == MAIN_CHANNEL:lower() then return "main" end
+end
+
 -- The client only loads a channel's roster while it is the
 -- selected one in the channel window, so we select it briefly, copy the roster and put the
 -- player's own selection back. Everything else reads the copy.
@@ -94,6 +126,14 @@ local function ourIndex()
         if not secret(name) and name and not header and number == chanId() and name:lower() == cfg.channel:lower() then return index end
     end
     return nil
+end
+
+-- The client can list a channel the server never confirmed (greyed out, /1 does not work).
+local function channelActive()
+    local index = ourIndex()
+    if not index then return true end -- unknown: trust the channel number
+    local active = select(6, GetChannelDisplayInfo(index))
+    return secret(active) or active ~= false
 end
 
 local function readMembers(index)
@@ -156,12 +196,37 @@ local function whisper(target, kind, body)
     if not ok then print(GREEN .. "[TCG]|r send failed: " .. tostring(res)) end
 end
 
+-- Self-check after joining: the first channel message we send must come back to us.
+local channelCheck -- nil (not started), "waiting", "ok" or "failed"
+local function channelCheckPassed()
+    if channelCheck == "ok" then return end
+    channelCheck = "ok"
+    debugPrint("Channel check OK: shared chat and LFM work.")
+end
+
 local function sendLine(id, kind, marker, payload)
     local ok, res = pcall(SendChannelChat, PFX .. marker .. payload, "CHANNEL", nil, id)
     local submitted = ok and (res == nil or res == true or res == 0)
     lastResult = kind .. "=" .. (submitted and "submitted" or tostring(ok and res))
     if not ok then print(GREEN .. "[TCG]|r send failed: " .. tostring(res)) end
+    if submitted and not channelCheck then
+        channelCheck = "waiting"
+        C_Timer.After(10, function()
+            if channelCheck ~= "waiting" then return end
+            channelCheck = "failed"
+            debugPrint("|cffff6060Channel check failed|r: your own message did not come back, "
+                .. "so you cannot see shared chat or LFM. Type /tc status and report the output.")
+        end)
+    end
     return submitted
+end
+
+local function sendLines(ids, kind, marker, payload) -- the same line on every channel we are in
+    local any = false
+    for _, id in ipairs(ids) do
+        if sendLine(id, kind, marker, payload) then any = true end
+    end
+    return any
 end
 
 local sendingFromInput = false
@@ -174,8 +239,8 @@ local function send(kind, body)
     end
     if chatLocked() then return fail("chat locked") end
     if not presence and not sendingFromInput then return fail("no player input") end
-    local id, tag = chanId(), myTag()
-    if not id then return fail("no channel") end
+    local ids, tag = channelIds(), myTag()
+    if not ids[1] then return fail("no channel") end
     if not tag then return fail("no guild tag") end
     local payload = (("%s#%s#%s"):format(kind, tag, body or "")):sub(1, 250)
     -- Idle: whisper each channel member. During player input: one channel message reaches everybody.
@@ -187,7 +252,7 @@ local function send(kind, body)
         for name, target in pairs(members) do
             if not secret(own) and name ~= own then
                 C_Timer.After(queued * 0.2, function()
-                    if cfg.channel == channel and chanId() then whisper(target, kind, body) end
+                    if cfg.channel == channel and channelIds()[1] then whisper(target, kind, body) end
                 end)
                 queued = queued + 1
             end
@@ -200,17 +265,26 @@ local function send(kind, body)
         local encoded = Encoding.EncodeBase64(payload)
         if not encoded then return fail("encode failed") end
         if #encoded > ENCODED_CHUNK then
-            return sendLine(id, kind, "+", encoded:sub(1, ENCODED_CHUNK))
-                and sendLine(id, kind, "-", encoded:sub(ENCODED_CHUNK + 1))
+            return sendLines(ids, kind, "+", encoded:sub(1, ENCODED_CHUNK))
+                and sendLines(ids, kind, "-", encoded:sub(ENCODED_CHUNK + 1))
         end
-        return sendLine(id, kind, "@", encoded)
+        return sendLines(ids, kind, "@", encoded)
     end
-    return sendLine(id, kind, "#", payload)
+    return sendLines(ids, kind, "#", payload)
 end
 
+local function myVersion()
+    local get = (C_AddOns and C_AddOns.GetAddOnMetadata) or GetAddOnMetadata
+    local v = get and get("ThreeCrownsGuild", "Version")
+    if type(v) ~= "string" or v == "" or v:find("@", 1, true) then return "dev" end -- "@..@" = not packaged
+    return (v:gsub("^v", ""))
+end
+
+-- Older versions read everything after the class as the zone, which they never show, so the
+-- trailing ";vVERSION" is safe for them.
 local function presenceBody()
     local _, class = UnitClass("player")
-    return ("%d;%s;%s"):format(UnitLevel("player"), class, GetRealZoneText() or "")
+    return ("%d;%s;%s;v%s"):format(UnitLevel("player"), class, GetRealZoneText() or "", myVersion())
 end
 
 local function announce()
@@ -779,7 +853,10 @@ local function onAddonMsg(text, sender, fromChannelChat)
     if not tag then return end
     local name, own = chatName(sender), ownChatName()
     if not secret(own) and name == own then
-        if fromChannelChat then stats.channelEcho = stats.channelEcho + 1 end
+        if fromChannelChat then
+            stats.channelEcho = stats.channelEcho + 1
+            channelCheckPassed()
+        end
         return
     end
     rx[kind] = (rx[kind] or 0) + 1
@@ -815,10 +892,12 @@ local function onAddonMsg(text, sender, fromChannelChat)
         peers[name] = p
         addChat(tag, name, class, msg or "")
     elseif kind == "P" or kind == "R" then
-        local lvl, class, zone = strsplit(";", body or "", 3)
+        local lvl, class, rest = strsplit(";", body or "", 3)
+        local zone, version = (rest or ""):match("^(.*);v([%w%.%-]+)$")
+        if not zone then zone = rest or "" end
         local known = peers[name] ~= nil
         whisperRetryAt[name:lower()] = nil
-        peers[name] = { tag = tag, level = tonumber(lvl) or 0, class = class, zone = zone or "", seen = GetTime(), from = sender }
+        peers[name] = { tag = tag, level = tonumber(lvl) or 0, class = class, zone = zone, version = version, seen = GetTime(), from = sender }
         if kind == "P" and not known then replyTo(sender) end
     elseif kind == "X" then
         peers[name] = nil
@@ -828,10 +907,24 @@ local function onAddonMsg(text, sender, fromChannelChat)
     if kind ~= "C" then ThreeCrownsGuild_Refresh() end
 end
 
+-- The same line arrives once per channel we are in; show it once.
+-- ponytail: an identical line from one sender within 2 s is dropped too, raise the key if that matters.
+local recent = {}
+local function fresh(sender, text)
+    local now, key = GetTime(), sender .. "\0" .. text
+    for k, t in pairs(recent) do if now - t > 2 then recent[k] = nil end end
+    if recent[key] then return false end
+    recent[key] = now
+    return true
+end
+
 local function receiveChannelPacket(text, sender)
     if text:sub(1, #PFX) ~= PFX or #text > 254 then return end
     local marker, body = text:sub(#PFX + 1, #PFX + 1), text:sub(#PFX + 2)
-    if marker == "#" then onAddonMsg(body, sender, true); return end
+    if marker == "#" then
+        if fresh(sender, body) then onAddonMsg(body, sender, true) end
+        return
+    end
     if not Encoding then return end
     if marker == "+" and #body == ENCODED_CHUNK then
         channelParts[sender] = { body = body, time = GetTime() }
@@ -843,7 +936,7 @@ local function receiveChannelPacket(text, sender)
             body = part.body .. body
         end
         local ok, payload = pcall(Encoding.DecodeBase64, body)
-        if ok and payload and #payload <= 250 then onAddonMsg(payload, sender, true) end
+        if ok and payload and #payload <= 250 and fresh(sender, payload) then onAddonMsg(payload, sender, true) end
     end
 end
 
@@ -1026,15 +1119,60 @@ end
 local GetInfoText = (C_GuildInfo and C_GuildInfo.GetInfoText) or GetGuildInfoText
 local configReloadPending = false
 -- A rejected password (or a ban) stops the automatic joins until Guild Info changes or /reload.
-local joinBlocked, lastJoinTry, lastPasswordTry = false, -math.huge, -math.huge
+local joinBlocked, lastJoinTry, lastPasswordTry = false, -math.huge, {}
+local joinedNotice -- channel name the join notice was printed for
+local lastRejoin = -math.huge
 
-local function joinChannel()
-    lastJoinTry = GetTime()
-    JoinChannelByName(cfg.channel, cfg.password)
+local function showInChat(name)
+    local frame = DEFAULT_CHAT_FRAME
+    name = name or cfg.channel
+    if not (name and frame) then return end
+    if frame.AddChannel then frame:AddChannel(name) elseif ChatFrame_AddChannel then ChatFrame_AddChannel(frame, name) end
 end
 
+local function joinChannel(name)
+    name = type(name) == "string" and name or cfg.channel
+    lastJoinTry = GetTime()
+    note(name == MAIN_CHANNEL and "join(main)" or "join")
+    -- like /join: the client attaches the channel to a chat window, and refuses /<number> without one
+    local frame = DEFAULT_CHAT_FRAME
+    -- the game's own /join uses JoinPermanentChannel (it also remembers the channel); the older call is the fallback
+    local join = JoinPermanentChannel or JoinChannelByName
+    join(name, cfg.password, frame and frame.GetID and frame:GetID() or 1)
+    showInChat(name)
+end
+
+local lastMainTry, lastBackupTry, mainNotice = -math.huge, -math.huge, nil
+-- A join the server undoes shows everyone "joined, left" each time, so failed joins back off:
+-- first delay, doubled after every failure, at most 5 minutes. Success resets it.
+local backupFails, mainFails = 0, 0
+local function retryDelay(first, fails) return math.min(300, first * 2 ^ fails) end
+local function joinMain(force)
+    if not cfg.channel or mainId() or cfg.channel:lower() == MAIN_CHANNEL:lower() then return end
+    if not force and GetTime() - lastMainTry < retryDelay(30, mainFails) then return end
+    lastMainTry, mainFails = GetTime(), mainFails + 1
+    joinChannel(MAIN_CHANNEL)
+end
+
+local joinDeclined = false -- Cancel on the Join button: ask again after /reload
+StaticPopupDialogs.THREECROWNSGUILD_JOIN = {
+    text = "ThreeCrownsGuild could not join the shared chat channel by itself. Join it now?",
+    button1 = "Join", button2 = CANCEL or "Cancel",
+    timeout = 0, whileDead = 1, hideOnEscape = 1,
+    OnAccept = function()
+        joinChannel()
+        joinMain(true)
+        C_Timer.After(3, function()
+            if cfg.channel and not (chanId() or mainId()) then
+                debugPrint(("Joining failed. Server answer: %s. Type /tc status for details."):format(stats.lastNotice))
+            end
+        end)
+    end,
+    OnCancel = function() joinDeclined = true end,
+}
+
 local function blockJoin()
-    if joinBlocked or chanId() then return end
+    if joinBlocked or chanId() or mainId() then return end
     joinBlocked = true
     print(GREEN .. "[TCG]|r Could not join the shared channel: wrong password or banned. "
         .. "Ask an officer to check Guild Info, then /reload.")
@@ -1050,10 +1188,10 @@ local function reloadConfig()
     configReloadPending = secret(info)
     if configReloadPending then return end
     local c = parseConfig(info)
-    if cfg.channel and (c.channel ~= cfg.channel) and chanId() then LeaveChannelByName(cfg.channel) end
+    if cfg.channel and (c.channel ~= cfg.channel) and chanId() then note("leave(config)"); LeaveChannelByName(cfg.channel) end
     if c.channel ~= cfg.channel then rosterCache, rosterAt = {}, -math.huge end
     if c.channel ~= cfg.channel or c.password ~= cfg.password then
-        joinBlocked, lastPasswordTry = false, -math.huge
+        joinBlocked, lastPasswordTry, backupFails, mainFails = false, {}, 0, 0
     end
     cfg = c
 end
@@ -1077,18 +1215,51 @@ local function tick()
         if GetTime() - p.seen > EXPIRE then peers[name] = nil end
     end
     if cfg.channel and myTag() and GetTime() >= joinAt then
-        if chanId() then joinBlocked = false end
-        if not chanId() then
+        local id = chanId()
+        if id and not joinBlocked and not channelActive() then
+            if GetTime() - lastRejoin >= 60 then
+                lastRejoin, stats.rejoins = GetTime(), stats.rejoins + 1
+                debugPrint("The backup channel is inactive. Joining it again...")
+                note("leave(inactive)")
+                LeaveChannelByName(cfg.channel)
+                C_Timer.After(2, joinChannel)
+            end
+            return ThreeCrownsGuild_Refresh()
+        end
+        if id and joinedNotice ~= cfg.channel then
+            joinedNotice, channelCheck = cfg.channel, nil
+            debugPrint(("Joined backup channel (/%d)."):format(id))
+            -- The client refuses /<number> for a channel in no chat window, so keep it in one;
+            -- hideChannel keeps its messages out of sight. Older versions removed it everywhere.
+            showInChat()
+        end
+        if id then
+            backupFails = 0
+            joinBlocked = false
+            if StaticPopup_Hide then StaticPopup_Hide("THREECROWNSGUILD_JOIN") end
+        end
+        if mainId() then
+            mainFails = 0
+            if mainNotice ~= MAIN_CHANNEL then
+                mainNotice = MAIN_CHANNEL
+                debugPrint(("Joined main channel (/%d)."):format(mainId()))
+                showInChat(MAIN_CHANNEL)
+            end
+        elseif not joinBlocked then
+            joinMain()
+        end
+        if not chanId() and GetTime() - lastBackupTry >= retryDelay(10, backupFails) then
             if joinBlocked then return ThreeCrownsGuild_Refresh() end
+            lastBackupTry, backupFails = GetTime(), backupFails + 1
             joinChannel()
-            C_Timer.After(3, function() -- the channel number appears a moment after joining
-                for i = 1, NUM_CHAT_WINDOWS do
-                    local frame = _G["ChatFrame" .. i]
-                    if frame.RemoveChannel then frame:RemoveChannel(cfg.channel)
-                    else ChatFrame_RemoveChannel(frame, cfg.channel) end
+            -- Forever can ignore a join without a key press or click, so the player gets a Join button.
+            C_Timer.After(5, function()
+                if cfg.channel and not (chanId() or mainId()) and not joinBlocked and not joinDeclined then
+                    StaticPopup_Show("THREECROWNSGUILD_JOIN")
                 end
             end)
-        elseif GetTime() - lastAnnounce >= (warmup > 0 and 20 or HEARTBEAT) then
+        end
+        if channelIds()[1] and GetTime() - lastAnnounce >= (warmup > 0 and 20 or HEARTBEAT) then
             if lastAnnounce == 0 then requestWho() end
             announce()
         end
@@ -1101,19 +1272,25 @@ end
 if StaticPopup_Show and StaticPopup_Hide and hooksecurefunc then
     hooksecurefunc("StaticPopup_Show", function(which, channel)
         if which ~= "CHAT_CHANNEL_PASSWORD" or not (cfg.channel and cfg.password) then return end
-        if secret(channel) or type(channel) ~= "string" or channel:lower() ~= cfg.channel:lower() then return end
-        if GetTime() - lastPasswordTry < 30 then return blockJoin() end
+        local kind = channelKind(channel)
+        if not kind then return end
+        local last = lastPasswordTry[kind] or -math.huge
+        if GetTime() - last < 30 then return blockJoin() end
         if joinBlocked then return end
-        lastPasswordTry = GetTime()
+        lastPasswordTry[kind] = GetTime()
         StaticPopup_Hide(which)
-        joinChannel()
+        joinChannel(kind == "main" and MAIN_CHANNEL or cfg.channel)
     end)
 end
 
 -- keep the transport channel out of the normal chat frames
+-- Join and leave notices can lack the base name, so also match "7. Name" and the channel number.
 local function hideChannel(_, _, ...)
-    local base = select(9, ...)
-    return cfg.channel and base and not secret(base) and base:lower() == cfg.channel:lower()
+    if db and db.debug == true then return false end
+    local full, number, base = select(4, ...), select(8, ...), select(9, ...)
+    if channelKind(base) then return true end
+    if type(full) == "string" and not secret(full) and channelKind((full:gsub("^%d+%.%s*", ""))) then return true end
+    return type(number) == "number" and not secret(number) and number > 0 and (number == chanId() or number == mainId())
 end
 local AddMessageEventFilter = (ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter) or ChatFrame_AddMessageEventFilter
 for _, ev in ipairs({ "CHAT_MSG_CHANNEL", "CHAT_MSG_CHANNEL_NOTICE", "CHAT_MSG_CHANNEL_JOIN", "CHAT_MSG_CHANNEL_LEAVE" }) do
@@ -1140,9 +1317,16 @@ end
 
 -- TBC: any key press or mouse click is player input, so an active player announces with one
 -- channel message (the transport that works for chat) instead of a whisper per channel member.
+-- Forever keeps whispering presence and only uses the first input after joining for the channel check.
+local lastCheckTry = -math.huge
 local function onPlayerInput()
-    if InCombatLockdown() or GetTime() < joinAt or not (chanId() and myTag()) then return end
-    if GetTime() - lastAnnounce >= (warmup > 0 and 20 or HEARTBEAT) then pcall(chatInput, announce) end
+    if InCombatLockdown() or GetTime() < joinAt or not (channelIds()[1] and myTag()) then return end
+    local now = GetTime()
+    local due = isTBC and now - lastAnnounce >= (warmup > 0 and 20 or HEARTBEAT)
+    if due or (not channelCheck and now - lastCheckTry >= 5) then
+        lastCheckTry = now
+        pcall(chatInput, announce)
+    end
 end
 
 local function setupInput()
@@ -1167,16 +1351,29 @@ for _, e in ipairs({ "PLAYER_LOGIN", "PLAYER_LOGOUT", "GUILD_ROSTER_UPDATE", "PL
 ev:SetScript("OnEvent", function(_, event, ...)
     if event == "CHAT_MSG_CHANNEL" then
         local text, sender = ...
-        local channel = select(9, ...)
-        if secret(text) or secret(sender) or secret(channel) then return end
-        if cfg.channel and channel and channel:lower() == cfg.channel:lower() then
+        local number, channel = select(8, ...)
+        if secret(text) or secret(sender) or secret(channel) or secret(number) then
+            stats.channelSecret = stats.channelSecret + 1
+            return
+        end
+        stats.lastChannel = tostring(number) .. ":" .. tostring(channel)
+        local kind = channelKind(channel)
+        if not kind then -- the base name can differ from the configured one on some clients, so the number also counts
+            if number and number == chanId() then kind = "backup" elseif number and number == mainId() then kind = "main" end
+        end
+        if kind then
+            local field = kind == "main" and "mainRx" or "channelRx"
+            stats[field] = stats[field] + 1
             receiveChannelPacket(text, sender)
         end
     elseif event == "CHAT_MSG_CHANNEL_NOTICE" then
         local notice, channel = ..., select(9, ...)
         if secret(notice) or secret(channel) or not (cfg.channel and channel) then return end
+        -- the chat filter hides these, so /tc status shows the last one (for example MUTED or NOT_MEMBER)
+        local kind = channelKind(channel)
+        if kind then stats.lastNotice = tostring(notice); note((kind == "main" and "main:" or "") .. tostring(notice)) end
         -- only an answer to our own join counts: the client's login rejoin has no password
-        if (notice == "WRONG_PASSWORD" or notice == "BANNED") and channel:lower() == cfg.channel:lower()
+        if (notice == "WRONG_PASSWORD" or notice == "BANNED") and kind
             and GetTime() - lastJoinTry < 10 then blockJoin() end
     elseif event == "CHAT_MSG_GUILD" then
         local msg, sender = ...
@@ -1204,6 +1401,7 @@ ev:SetScript("OnEvent", function(_, event, ...)
         GuildFriendsDB = GuildFriendsDB or {}
         db = GuildFriendsDB
         RegisterPrefix(PFX)
+        trace.start = GetTime()
         if db.tag == nil then db.tag = true end
         if db.echo == nil then db.echo = true end
         local syncReset = not db.syncDefaultOffApplied and db.sync == true
@@ -1218,8 +1416,8 @@ ev:SetScript("OnEvent", function(_, event, ...)
         if addon then addon.db = db; db.positions = db.positions or {} end -- Skin.lua and Settings.lua read these
         joinAt = GetTime() + JOIN_DELAY -- let General/Trade take their channel numbers first
         if IsInGuild() then (C_GuildInfo and C_GuildInfo.GuildRoster or GuildRoster)() end
-        C_Timer.NewTicker(10, tick)
-        if isTBC then pcall(setupInput) end
+        C_Timer.NewTicker(3, tick)
+        pcall(setupInput)
         pcall(scan) -- a problem with Blizzard's guild window must never stop the rest
         if addon and addon.RefreshMinimap then pcall(addon.RefreshMinimap) end
         if _G.FriendsFrame then pcall(FriendsFrame.HookScript, FriendsFrame, "OnShow", scan) end -- old Guild tab is built late
@@ -1238,7 +1436,7 @@ end)
 
 SLASH_THREECROWNSGUILD1 = "/tcg"
 -- These /tc commands also work with /tcg.
-local TOOLS = { who = true, status = true, roster = true, lfm = true }
+local TOOLS = { who = true, status = true, roster = true, lfm = true, versions = true }
 SlashCmdList.THREECROWNSGUILD = function(msg)
     msg = strtrim(msg)
     local command = msg:lower()
@@ -1271,7 +1469,7 @@ SlashCmdList.THREECROWNSGUILD = function(msg)
             or "/tcg sync on enables guild chat forwarding. /tcg sync off disables it.")
         print("Use /tcg tag, echo, or surname with on or off to change chat display settings.")
         print("/tcg settings opens the settings tab.")
-        print("/tcg window lists your chat windows for echoed chat. /tcg who, status, roster, and lfm work as /tc does.")
+        print("/tcg window lists your chat windows for echoed chat. /tcg who, status, roster, versions, and lfm work as /tc does.")
     elseif TOOLS[command] or command:match("^lfm%s") then
         SlashCmdList.THREECROWNSGUILDTOOLS(msg)
     elseif msg == "" then
@@ -1307,6 +1505,18 @@ SlashCmdList.THREECROWNSGUILDTOOLS = function(msg)
             .. " channelEcho=%d whispers out/in=%d/%d dropped(unknown guild)=%d roster=%d"):format(
             GREEN, tostring(cfg.channel), tostring(chanId()), tostring(myTag()), n, lastResult,
             rx.P or 0, rx.Q or 0, rx.R or 0, rx.C or 0, rx.G or 0, stats.channelEcho, stats.sent, stats.recv, stats.noConfig, members))
+        print(("%s[TCG]|r channel events ours/secret=%d/%d last=%s lfm=%d notice=%s active=%s rejoins=%d"):format(
+            GREEN, stats.channelRx, stats.channelSecret, stats.lastChannel, rx.L or 0, stats.lastNotice,
+            tostring(channelActive()), stats.rejoins))
+        print(("%s[TCG]|r main channel=%s mainRx=%d (the backup is the channel from Guild Info)"):format(
+            GREEN, tostring(mainId()), stats.mainRx))
+    elseif command == "versions" then
+        local list = {}
+        for name, p in pairs(peers) do list[#list + 1] = ("%s %s"):format(name, p.version and ("v" .. p.version) or "unknown (old?)") end
+        table.sort(list)
+        print(("%s[TCG]|r versions: you v%s%s"):format(GREEN, myVersion(), list[1] and (", " .. table.concat(list, ", ")) or ""))
+    elseif command == "trace" then
+        print(GREEN .. "[TCG]|r trace: " .. (trace[1] and table.concat(trace, " ") or "-"))
     elseif command == "roster" then
         local names = {}
         for name in pairs(rosterCache) do names[#names + 1] = name end
@@ -1315,7 +1525,11 @@ SlashCmdList.THREECROWNSGUILDTOOLS = function(msg)
     elseif command == "help" then
         print(GREEN .. "[TCG]|r /tc who refreshes the roster.")
         print("/tc lfm opens group finder. Use /tc lfm <dungeon> to send a request or /tc lfm on or off for notices.")
-        print("/tc status and /tc roster show diagnostics. Use /tcg help for chat commands.")
+        print("/tc status, /tc roster and /tc versions show diagnostics. Use /tcg help for chat commands.")
+    elseif key == "debug" and (val == "on" or val == "off") then
+        db.debug = val == "on"
+        if addon and addon.RefreshSettings then addon.RefreshSettings() end
+        print(GREEN .. "[TCG]|r debug " .. val .. (db.debug and ": debug text, the shared channel and its messages now show in chat." or "."))
     elseif key == "sync" or key == "tag" or key == "echo" or key == "surname" then
         SlashCmdList.THREECROWNSGUILD(msg)
     else
