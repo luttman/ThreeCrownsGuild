@@ -1,3 +1,10 @@
+## v1.3.1
+
+- Hides the lines and join and leave notices of the shared channels in your chat windows, also on clients that ignore the game's chat filters.
+- In a battleground or arena the game hides chat text from addons. The shared channels now leave your chat windows there and return afterwards.
+- After the game locks chat for 30 seconds or more, the addon asks one player with this version what you missed and shows up to 20 of their lines, marked as missed.
+- Adds `/tc blocked` to show what the game hides from the addon. Join messages show only with the Show debug text setting.
+
 ## v1.3.0
 
 - Chat now uses two channels: a built-in main channel (`Threecrownsgchat2`) and the channel from Guild Info as the backup. Older versions keep working on the backup channel.
