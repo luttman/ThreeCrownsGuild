@@ -1,3 +1,8 @@
+## v1.3.2
+
+- Fixes the repeating Lua error "attempted to iterate a table that cannot be accessed while tainted".
+- To fix it, the addon no longer changes your chat windows. Coded channel lines can show up again in battlegrounds and on clients that ignore the chat filters.
+
 ## v1.3.1
 
 - Hides the lines and join and leave notices of the shared channels in your chat windows, also on clients that ignore the game's chat filters.
