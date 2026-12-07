@@ -1,3 +1,8 @@
+## v1.3.3
+
+- The catch-up after a chat lock now asks up to three players, players outside your group first, and merges their answers.
+- Missed lines show oldest first, with the time each was written.
+
 ## v1.3.2
 
 - Fixes the repeating Lua error "attempted to iterate a table that cannot be accessed while tainted".
