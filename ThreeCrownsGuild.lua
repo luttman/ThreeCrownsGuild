@@ -32,7 +32,7 @@ local Encoding = isForever and C_EncodingUtil
 local RegisterPrefix = (C_ChatInfo and C_ChatInfo.RegisterAddonMessagePrefix) or RegisterAddonMessagePrefix
 local joinAt, lastAnnounce, lastQuery = 0, 0, 0
 local warmup, lastResult, rx = 3, "-", {} -- warmup: a few quick announces after joining (first ones can be dropped)
-local stats = { sent = 0, recv = 0, noConfig = 0, channelEcho = 0, channelRx = 0, mainRx = 0, channelSecret = 0, lastChannel = "-", lastNotice = "-", rejoins = 0, locked = 0, linesHidden = 0, linesSecret = 0 } -- shown by /tc status
+local stats = { sent = 0, recv = 0, noConfig = 0, channelEcho = 0, channelRx = 0, mainRx = 0, channelSecret = 0, lastChannel = "-", lastNotice = "-", rejoins = 0, locked = 0, linesHidden = 0 } -- shown by /tc status
 local function debugPrint(text) -- only with the "Show debug text" setting
     if db and db.debug == true then print(GREEN .. "[TCG]|r " .. text) end
 end
@@ -1267,8 +1267,6 @@ local function reloadConfig()
     cfg = c
 end
 
-local hookChatWindows
-
 -- When the lock ends after at least 30 s, refresh who is online, then ask one player what we missed.
 local lockSince
 local function trackLockdown()
@@ -1282,32 +1280,8 @@ local function trackLockdown()
     C_Timer.After(8, function() requestCatchUp(seconds + 10) end)
 end
 
--- In a battleground or arena the game hides chat text from addons, so we cannot drop our own lines
--- there. Our channels leave the chat windows for as long as we are inside, and come back afterwards.
-local channelsRemoved = false
-local function updateChannelsInChat()
-    if not cfg.channel then return end
-    local ok, _, kind = pcall(IsInInstance)
-    local remove = ok and kind == "pvp" and not (db and db.debug == true)
-    if remove == channelsRemoved then return end
-    channelsRemoved = remove
-    for _, name in ipairs({ cfg.channel, MAIN_CHANNEL }) do
-        if remove then
-            for i = 1, NUM_CHAT_WINDOWS do
-                local frame = _G["ChatFrame" .. i]
-                if frame and frame.RemoveChannel then frame:RemoveChannel(name)
-                elseif ChatFrame_RemoveChannel then ChatFrame_RemoveChannel(frame, name) end
-            end
-        else
-            showInChat(name)
-        end
-    end
-end
-
 local function tick()
     if configReloadPending then reloadConfig() end
-    hookChatWindows()
-    updateChannelsInChat()
     trackLockdown()
     local now = GetTime()
     for name, notice in pairs(whisperNotices) do
@@ -1424,37 +1398,8 @@ function hideChannelNow(ev, ...)
     end
     return false
 end
--- Some clients ignore the filters above for these lines, so chat windows also drop a line that
--- starts like a line of our channels ("[7. Name]") when it is printed. Debug text shows them again.
-local function ourChannelLine(text)
-    if not cfg.channel then return false end
-    local lower = text:lower()
-    for _, name in ipairs({ cfg.channel, MAIN_CHANNEL }) do
-        if lower:find("%[%d+%.%s*" .. name:lower():gsub("%W", "%%%0") .. "%]") then return true end
-    end
-    return false
-end
-
-function hookChatWindows()
-    local frames = { DEFAULT_CHAT_FRAME }
-    for i = 1, NUM_CHAT_WINDOWS do frames[#frames + 1] = _G["ChatFrame" .. i] end
-    for _, frame in ipairs(frames) do
-        if type(frame) == "table" and frame.AddMessage and not frame.tcgHooked then
-            frame.tcgHooked = true
-            local original = frame.AddMessage
-            frame.AddMessage = function(self, text, ...)
-                if secret(text) then
-                    stats.linesSecret = stats.linesSecret + 1
-                elseif type(text) == "string" and not (db and db.debug == true) and ourChannelLine(text) then
-                    stats.linesHidden = stats.linesHidden + 1
-                    return
-                end
-                return original(self, text, ...)
-            end
-        end
-    end
-end
-
+-- Never replace a chat window's methods or edit its channels from a timer: that taints the game's
+-- chat code, which then fails on every message it may not read.
 local AddMessageEventFilter = (ChatFrameUtil and ChatFrameUtil.AddMessageEventFilter) or ChatFrame_AddMessageEventFilter
 for _, ev in ipairs({ "CHAT_MSG_CHANNEL", "CHAT_MSG_CHANNEL_NOTICE", "CHAT_MSG_CHANNEL_JOIN", "CHAT_MSG_CHANNEL_LEAVE" }) do
     AddMessageEventFilter(ev, function(...) return hideChannel(ev, ...) end)
@@ -1677,8 +1622,8 @@ SlashCmdList.THREECROWNSGUILDTOOLS = function(msg)
     elseif command == "blocked" then
         local ok, _, kind = pcall(IsInInstance)
         print(("%s[TCG]|r chat lockdown now=%s, instance=%s | channel events the game hid from us=%d | sends the game blocked=%d"
-            .. " | lines we hid=%d, lines we could not read=%d"):format(GREEN, tostring(chatLocked() and true or false),
-            tostring(ok and kind or "?"), stats.channelSecret, stats.locked, stats.linesHidden, stats.linesSecret))
+            .. " | lines we hid=%d"):format(GREEN, tostring(chatLocked() and true or false),
+            tostring(ok and kind or "?"), stats.channelSecret, stats.locked, stats.linesHidden))
     elseif command == "versions" then
         local list = {}
         for name, p in pairs(peers) do list[#list + 1] = ("%s %s"):format(name, p.version and ("v" .. p.version) or "unknown (old?)") end

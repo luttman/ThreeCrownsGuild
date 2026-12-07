@@ -12,7 +12,7 @@ for _, client in ipairs({ "forever", "tbc" }) do
     local filters, frames, output, sent, whispers, popups = {}, {}, {}, {}, {}, {}
     local roster = { client == "forever" and "Anna Andersson-Forever" or "Anna-Realm", "Bob-Realm" }
     local selected = 1
-    local ticker, addedChannel, channelActive, removedChannels = nil, nil, nil, {}
+    local ticker, addedChannel, channelActive = nil, nil, nil
     local hardwareInput, blockedCalls = false, 0
     local time, channelID, mainChannelID = 0, 0, 0
     local inCombat, chatLocked, guildInfoReads = false, false, 0
@@ -131,7 +131,6 @@ for _, client in ipairs({ "forever", "tbc" }) do
     end
     if client == "forever" then
         env.ChatFrameUtil = { AddMessageEventFilter = registerFilter }
-        env.ChatFrame1.RemoveChannel = function(_, channel) removedChannels[#removedChannels + 1] = channel end
         env.DEFAULT_CHAT_FRAME.AddChannel = function(_, channel) addedChannel = channel end
         env.C_ChatInfo.SendChatMessage = sendChatMessage
         local encoded, count = {}, 0
@@ -147,7 +146,6 @@ for _, client in ipairs({ "forever", "tbc" }) do
         }
     else
         env.ChatFrame_AddMessageEventFilter = registerFilter
-        env.ChatFrame_RemoveChannel = function(_, channel) removedChannels[#removedChannels + 1] = channel end
         env.ChatFrame_AddChannel = function(_, channel) addedChannel = channel end
         env.SendChatMessage = sendChatMessage
     end
@@ -812,24 +810,6 @@ for _, client in ipairs({ "forever", "tbc" }) do
         assert(#sent == sentBefore + 1 and sentTo[#sentTo] == 5, client .. ": sending without the main channel failed")
     end
 
-    -- chat windows drop the lines of our channels, unless debug text is on
-    do
-        local shown = {}
-        env.ChatFrame1.AddMessage = function(_, text) shown[#shown + 1] = text end
-        env.ChatFrame1.tcgHooked = nil -- the stub replaced an earlier hook
-        ticker() -- hooks the chat windows
-        env.ChatFrame1:AddMessage("08:19 [7. TestChannel] [Bob]: GF1@abc")
-        env.ChatFrame1:AddMessage("[6. Threecrownsgchat2] [Bob] left channel.")
-        env.ChatFrame1:AddMessage("[2. Trade] [Bob]: selling")
-        env.ChatFrame1:AddMessage("hello")
-        assert(#shown == 2 and shown[1]:find("Trade", 1, true) and shown[2] == "hello",
-            client .. ": chat windows showed or dropped the wrong lines: " .. table.concat(shown, " ; "))
-        env.GuildFriendsDB.debug = true
-        env.ChatFrame1:AddMessage("[7. TestChannel] [Bob]: GF1@abc")
-        env.GuildFriendsDB.debug = false
-        assert(#shown == 3, client .. ": debug text did not show the channel lines")
-    end
-
     -- /tc blocked: what the game hides and what we drop
     do
         env.IsInInstance = function() return true, "pvp" end
@@ -837,20 +817,6 @@ for _, client in ipairs({ "forever", "tbc" }) do
         local text = output[#output]
         assert(text:find("instance=pvp", 1, true) and text:find("lines we hid=[1-9]") and text:find("lockdown now=false", 1, true),
             client .. ": /tc blocked is wrong: " .. tostring(text))
-    end
-
-    -- in a battleground the channels leave the chat windows (the game hides chat text there), and return afterwards
-    do
-        assert(#removedChannels == 0, client .. ": removed the channels outside a battleground")
-        env.IsInInstance = function() return true, "pvp" end
-        ticker()
-        assert(#removedChannels == 2 and removedChannels[2] == "Threecrownsgchat2",
-            client .. ": the channels were not removed from the chat windows in a battleground")
-        ticker()
-        assert(#removedChannels == 2, client .. ": removed the channels twice")
-        env.IsInInstance = function() return false, "none" end
-        ticker()
-        assert(addedChannel == "Threecrownsgchat2" and #removedChannels == 2, client .. ": the channels did not come back")
     end
 
     -- sends the game blocks (battleground or combat lock) are counted in /tc status
