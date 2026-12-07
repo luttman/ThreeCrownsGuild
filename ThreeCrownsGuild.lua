@@ -481,7 +481,7 @@ if addon then addon.ChatWindowName, addon.SetChatWindow = chatWindowName, setCha
 
 local function render(rec)
     return ("%s%s%s|Hplayer:%s|h%s%s%s|h: %s"):format(
-        rec.missed and "|cff999999(missed) " or "", GREEN, db.tag and ("[" .. rec.tag .. "] ") or "", rec.name,
+        rec.missed and ("|cff999999(missed%s) "):format(rec.at and " " .. rec.at or "") or "", GREEN, db.tag and ("[" .. rec.tag .. "] ") or "", rec.name,
         classColor(rec.class), nick(rec.name), GREEN, rec.msg)
 end
 
@@ -494,7 +494,8 @@ end
 
 -- missedAge: seconds ago the line was written, for a line a guildmate caught us up on
 local function addChat(tag, name, class, msg, guildMessage, missedAge)
-    local rec = { tag = tag, name = name, class = class, msg = msg, t = GetTime() - (missedAge or 0), missed = missedAge and true or nil }
+    local rec = { tag = tag, name = name, class = class, msg = msg, t = GetTime() - (missedAge or 0), missed = missedAge and true or nil,
+        at = missedAge and date("%H:%M", time() - missedAge) or nil }
     tinsert(db.history, rec)
     while #db.history > HISTORY_MAX do tremove(db.history, 1) end
     if chat then chat:AddMessage(render(rec)); ThreeCrownsGuild_SyncBar() end
@@ -854,6 +855,8 @@ end
 -- Afterwards we ask one player who has the new version (kind H, "N seconds") and they whisper back
 -- up to 20 lines from their own history (kind h, "age;tag;CLASS;name;text").
 local CATCHUP_MAX, CATCHUP_TEXT = 20, 150
+local CATCHUP_PEERS = 3 -- how many players we ask
+local CATCHUP_WAIT = 12 -- seconds; a full answer takes CATCHUP_MAX * 0.4 = 8
 local lastAnswer, catchUp = {}, nil
 
 local function answerCatchUp(sender, name, body)
@@ -880,16 +883,29 @@ local function answerCatchUp(sender, name, body)
 end
 
 local function receiveMissed(name, body)
-    if not (db and catchUp and catchUp.from == name:lower() and GetTime() < catchUp.untilTime) then return end
+    if not (db and catchUp and catchUp.from[name:lower()] and GetTime() < catchUp.untilTime) then return end
     local age, tag, class, who, msg = strsplit(";", body or "", 5)
     age = tonumber(age)
-    if not (age and tag and class and who and msg) or age < 0 or age > 1800 or #msg > 250 or catchUp.count >= CATCHUP_MAX then return end
+    if not (age and tag and class and who and msg) or age < 0 or age > 1800 or #msg > 250 or #catchUp.lines >= CATCHUP_MAX * CATCHUP_PEERS then return end
     local at = GetTime() - age
     for _, rec in ipairs(db.history) do -- already seen before the lock
         if rec.name == who and rec.msg == msg and (not rec.t or math.abs(rec.t - at) < 60) then return end
     end
-    catchUp.count = catchUp.count + 1
-    addChat(clean(tag), clean(who), clean(class), msg, nil, age)
+    for _, line in ipairs(catchUp.lines) do -- another player already sent it
+        if line.who == who and line.msg == msg and math.abs(line.at - at) < 60 then return end
+    end
+    tinsert(catchUp.lines, { at = at, tag = tag, class = class, who = who, msg = msg })
+end
+
+-- Every answer is in: show all the lines, oldest first.
+local function showMissed(started)
+    if catchUp ~= started then return end
+    catchUp = nil
+    table.sort(started.lines, function(a, b) return a.at < b.at end)
+    for _, line in ipairs(started.lines) do
+        addChat(clean(line.tag), clean(line.who), clean(line.class), line.msg, nil, math.max(0, GetTime() - line.at))
+    end
+    if not started.lines[1] then print(GREEN .. "[TCG]|r Nobody sent back any missed lines.") end
 end
 
 local function requestCatchUp(seconds)
@@ -901,15 +917,25 @@ local function requestCatchUp(seconds)
         print(GREEN .. "[TCG]|r Chat was locked, but nobody with the new version is online to tell you what you missed.")
         return
     end
-    local target = candidates[math.random(#candidates)]
-    local started = { from = chatName(target):lower(), untilTime = GetTime() + 60, count = 0 }
+    -- Group members were most likely locked together with us, so they are asked last.
+    local others, grouped = {}, {}
+    while candidates[1] do
+        local who = table.remove(candidates, math.random(#candidates))
+        local short = chatName(who)
+        local list = ((UnitInParty and UnitInParty(short)) or (UnitInRaid and UnitInRaid(short))) and grouped or others
+        list[#list + 1] = who
+    end
+    for _, who in ipairs(grouped) do others[#others + 1] = who end
+    local started, names = { from = {}, untilTime = GetTime() + 60, lines = {} }, {}
     catchUp = started
-    whisper(target, "H", tostring(math.floor(seconds)))
+    for i = 1, math.min(CATCHUP_PEERS, #others) do
+        names[i] = chatName(others[i])
+        started.from[names[i]:lower()] = true
+        whisper(others[i], "H", tostring(math.floor(seconds)))
+    end
     print(("%s[TCG]|r Chat was locked for %d min. Asking %s what you missed..."):format(
-        GREEN, math.max(1, math.floor(seconds / 60 + 0.5)), chatName(target)))
-    C_Timer.After(15, function()
-        if catchUp == started and started.count == 0 then print(GREEN .. "[TCG]|r Nobody sent back any missed lines.") end
-    end)
+        GREEN, math.max(1, math.floor(seconds / 60 + 0.5)), table.concat(names, ", ")))
+    C_Timer.After(CATCHUP_WAIT, function() showMissed(started) end)
 end
 
 local guildParts, channelParts = {}, {}

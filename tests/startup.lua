@@ -16,7 +16,7 @@ for _, client in ipairs({ "forever", "tbc" }) do
     local hardwareInput, blockedCalls = false, 0
     local time, channelID, mainChannelID = 0, 0, 0
     local inCombat, chatLocked, guildInfoReads = false, false, 0
-    local env = setmetatable({}, { __index = _G })
+    local env = setmetatable({ date = os.date, time = os.time }, { __index = _G })
     env._G = env
     env.GetBuildInfo = function() return "", "", "", client == "forever" and 16001 or 20506 end
     env.SlashCmdList = {}
@@ -101,8 +101,8 @@ for _, client in ipairs({ "forever", "tbc" }) do
             return roster[member]
         end,
         SendAddonMessage = function(prefix, message, distribution, target)
-            local validTarget = client == "forever" and target == "Bob Realm" or client == "tbc"
-                and (target == "Bob-Realm" or target == "Carl-Realm")
+            local validTarget = client == "forever" and (target == "Bob Realm" or target == "Fred Realm") or client == "tbc"
+                and (target == "Bob-Realm" or target == "Carl-Realm" or target == "Fred-Realm")
             assert(prefix == "GF1" and distribution == "WHISPER" and validTarget)
             whispers[#whispers + 1] = message
             return 0
@@ -744,23 +744,30 @@ for _, client in ipairs({ "forever", "tbc" }) do
         ticker()
         chatLocked = false
         time = time + 5
+        receive("TestChannel", packet("P#G2#60;MAGE;Zone;v1.3.3"), "Bob-Realm")
+        receive("TestChannel", packet("P#G2#60;MAGE;Zone;v1.3.3"), "Fred-Realm")
         whispersBefore = #whispers
+        local after, flush = env.C_Timer.After, nil
+        env.C_Timer.After = function(delay, callback) if delay == 12 then flush = callback else callback() end end
         ticker()
-        local asked
+        env.C_Timer.After = after
+        local asked = 0
         for i = whispersBefore + 1, #whispers do
-            if whispers[i]:find("^H#G1#") then asked = whispers[i] end
+            if whispers[i]:find("^H#G1#") then asked = asked + 1 end
         end
-        assert(asked, client .. ": no catch-up request after the lock")
-        -- the answer is only taken from the player we asked, and only once
+        assert(asked >= 2 and asked <= 3, client .. ": the catch-up did not ask several players: " .. asked)
+        -- answers are only taken from the players we asked, merged without duplicates, oldest first
         local count = #history
         receive("TestChannel", packet("h#G2#30;G2;MAGE;Zed;from a stranger"), "Eve-Realm")
-        assert(#history == count, client .. ": took a missed line from a player we did not ask")
-        receive("TestChannel", packet("h#G2#30;G2;MAGE;Zed;missed text"), "Bob-Realm")
-        assert(#history == count + 1 and history[#history].msg == "missed text" and history[#history].missed,
-            client .. ": the missed line was not added")
+        receive("TestChannel", packet("h#G2#30;G2;MAGE;Zed;later text"), "Bob-Realm")
         time = time + 1
-        receive("TestChannel", packet("h#G2#31;G2;MAGE;Zed;missed text"), "Bob-Realm")
-        assert(#history == count + 1, client .. ": a missed line was added twice")
+        receive("TestChannel", packet("h#G2#31;G2;MAGE;Zed;later text"), "Fred-Realm")
+        receive("TestChannel", packet("h#G2#90;G2;MAGE;Zed;earlier text"), "Fred-Realm")
+        assert(#history == count and flush, client .. ": missed lines were shown before every answer was in")
+        flush()
+        assert(#history == count + 2 and history[count + 1].msg == "earlier text" and history[count + 2].msg == "later text",
+            client .. ": the missed lines were not merged in time order")
+        assert(history[count + 1].missed and history[count + 1].at:match("^%d%d:%d%d$"), client .. ": no timestamp")
         local announced = false
         for i = linesBefore + 1, #output do
             if output[i]:find("Asking", 1, true) then announced = true end
