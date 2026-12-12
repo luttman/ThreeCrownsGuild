@@ -1242,7 +1242,7 @@ end
 local lastMainTry, lastBackupTry, mainNotice = -math.huge, -math.huge, nil
 -- A join the server undoes shows everyone "joined, left" each time, so failed joins back off:
 -- first delay, doubled after every failure, at most 5 minutes. Success resets it.
-local backupFails, mainFails = 0, 0
+local backupFails, mainFails, inactiveFails = 0, 0, 0
 local function retryDelay(first, fails) return math.min(300, first * 2 ^ fails) end
 local function joinMain(force)
     if not cfg.channel or mainId() or cfg.channel:lower() == MAIN_CHANNEL:lower() then return end
@@ -1288,7 +1288,7 @@ local function reloadConfig()
     if cfg.channel and (c.channel ~= cfg.channel) and chanId() then note("leave(config)"); LeaveChannelByName(cfg.channel) end
     if c.channel ~= cfg.channel then rosterCache, rosterAt = {}, -math.huge end
     if c.channel ~= cfg.channel or c.password ~= cfg.password then
-        joinBlocked, lastPasswordTry, backupFails, mainFails = false, {}, 0, 0
+        joinBlocked, lastPasswordTry, backupFails, mainFails, inactiveFails = false, {}, 0, 0, 0
     end
     cfg = c
 end
@@ -1328,8 +1328,9 @@ local function tick()
     if cfg.channel and myTag() and GetTime() >= joinAt then
         local id = chanId()
         if id and not joinBlocked and not channelActive() then
-            if GetTime() - lastRejoin >= 60 then
-                lastRejoin, stats.rejoins = GetTime(), stats.rejoins + 1
+            -- a rejoin that does not help is shown to everyone, so wait 1, 2, 4 ... at most 5 minutes
+            if GetTime() - lastRejoin >= retryDelay(60, inactiveFails) then
+                lastRejoin, stats.rejoins, inactiveFails = GetTime(), stats.rejoins + 1, inactiveFails + 1
                 debugPrint("The backup channel is inactive. Joining it again...")
                 note("leave(inactive)")
                 LeaveChannelByName(cfg.channel)
@@ -1345,7 +1346,7 @@ local function tick()
             showInChat()
         end
         if id then
-            backupFails = 0
+            backupFails, inactiveFails = 0, 0
             joinBlocked = false
             if StaticPopup_Hide then StaticPopup_Hide("THREECROWNSGUILD_JOIN") end
         end

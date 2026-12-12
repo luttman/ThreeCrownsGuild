@@ -279,6 +279,13 @@ for _, client in ipairs({ "forever", "tbc" }) do
     assert(leaves == 1 and #joins == 7 and joins[7].password == "pw", client .. ": an inactive channel was not rejoined")
     ticker()
     assert(leaves == 1 and #joins == 7, client .. ": an inactive channel was rejoined too often")
+    -- a rejoin that did not help backs off: 2 minutes after the first, not 1
+    time = 130
+    ticker()
+    assert(leaves == 1 and #joins == 7, client .. ": an inactive rejoin did not back off")
+    time = 190
+    ticker()
+    assert(leaves == 2 and #joins == 8, client .. ": an inactive channel was not rejoined after the backoff")
     channelActive = nil
     hardwareInput = true
     local beforeHelp, firstHelpLine = #sent, #output + 1
@@ -700,7 +707,7 @@ for _, client in ipairs({ "forever", "tbc" }) do
     env.SlashCmdList.THREECROWNSGUILD("sync on")
     frame.handler(frame, "PLAYER_LOGIN")
     assert(env.GuildFriendsDB.sync == true and #popups == 1, client .. ": sync opt-in did not survive login")
-    assert(#joins == 7, client .. ": rejoined a channel it was already in")
+    assert(#joins == 8, client .. ": rejoined a channel it was already in")
 
     -- the online status carries the version; a status without one is an older version
     do
