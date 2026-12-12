@@ -1,3 +1,7 @@
+## v1.3.4
+
+- When a rejoin does not make the shared channel active, the next rejoin waits longer: 1, 2, 4, and at most 5 minutes. Other players no longer see you leave and join every minute.
+
 ## v1.3.3
 
 - The catch-up after a chat lock now asks up to three players, players outside your group first, and merges their answers.
