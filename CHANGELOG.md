@@ -1,3 +1,11 @@
+## v1.4.0
+
+- Craft search: `/tcgcraft <item>`, or the new **Who can craft...** box in the window, asks every guild who can craft an item. Shift-click an item to search for it. A window lists the crafters, green when they're online, and a summary appears in chat.
+- When you open a profession window, the addon shares your recipes with guildmates who run it. Offline crafters are found while someone from their guild is online. `/tc recipes` shows the lists you have. Craft search needs WoW Forever.
+- New setting, on by default: **Leave the shared channels unticked in chat**. The addon no longer ticks the channels again, so you can untick them once and keep their lines out of sight during boss fights.
+- The channels are hidden from the start of a session, also before Guild Info loads.
+- The channel from Guild Info is now called the main channel, and `Threecrownsgchat2` the backup.
+
 ## v1.3.4
 
 - When a rejoin does not make the shared channel active, the next rejoin waits longer: 1, 2, 4, and at most 5 minutes. Other players no longer see you leave and join every minute.
