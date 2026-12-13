@@ -844,18 +844,31 @@ for _, client in ipairs({ "forever", "tbc" }) do
     if client == "forever" then
         local shown
         addon.FindCrafters = function(query)
-            if query == "elixir of the mongoose" then return { ["Elixir of the Mongoose"] = { Carl = true } }, 1 end
+            if query == "elixir of the mongoose" then return { [3003] = { Carl = true } }, 1 end
             return {}, 0
         end
-        addon.ShowCrafters = function(_, found) shown = found end
+        addon.RecipeName = function(key) return key == 3003 and "Elixir of the Mongoose" or tostring(key) end
+        addon.RecipeLink = function() return nil end
+        local CARL = "|cffffd000|Htrade:Player-1-00CA:2259:171|h[Alchemy]|h|r"
+        addon.ProfessionLink = function(name, recipe) return name == "Carl" and recipe == 3003 and CARL or nil end
+        addon.ValidProfessionLink = function(link) return type(link) == "string" and link:find("|Htrade:", 1, true) ~= nil end
+        local shownLinks
+        addon.ShowCrafters = function(_, found, _, links) shown, shownLinks = found, links end
         local function line(text) return "GF1@" .. env.C_EncodingUtil.EncodeBase64(text) end
         time = time + 10
         local before = #whispers
         receive("TestChannel", line("F#G2#123456;elixir of the mongoose"), "Bob-Realm")
-        assert(#whispers == before + 1 and whispers[#whispers] == "f#G1#123456;Elixir of the Mongoose;Carl",
+        -- another guild asked: the answer, then Carl's profession link
+        assert(#whispers == before + 2 and whispers[before + 1] == "f#G1#123456;3003;Carl"
+            and whispers[before + 2] == "k#G1#123456;Carl;" .. CARL,
             client .. ": a craft question was not answered: " .. tostring(whispers[#whispers]))
         receive("TestChannel", line("F#G2#123457;nothing like this"), "Bob-Realm")
-        assert(#whispers == before + 1, client .. ": answered a craft question with no match")
+        assert(#whispers == before + 2, client .. ": answered a craft question with no match")
+        -- our own guild asked: it holds Carl's link already, so only the answer
+        time = time + 10
+        receive("TestChannel", line("F#G1#123458;elixir of the mongoose"), "Bob-Realm")
+        assert(#whispers == before + 3 and whispers[#whispers] == "f#G1#123458;3003;Carl",
+            client .. ": our own guild got a link it already has")
 
         local sentBefore = #sent
         hardwareInput = true
@@ -865,10 +878,17 @@ for _, client in ipairs({ "forever", "tbc" }) do
         local question = env.C_EncodingUtil.DecodeBase64(sent[#sent]:sub(5))
         local id = question:match("^F#G1#(%d+);elixir of the mongoose$")
         assert(id, client .. ": wrong craft question: " .. tostring(question))
-        assert(shown and shown["Elixir of the Mongoose"].Carl, client .. ": our own lists were not searched")
-        frame.handler(frame, "CHAT_MSG_ADDON", "GF1", "f#G1#" .. id .. ";Elixir of the Mongoose;Dana", "WHISPER", "Bob-Realm")
-        frame.handler(frame, "CHAT_MSG_ADDON", "GF1", "f#G1#999999;Elixir of the Mongoose;Eve", "WHISPER", "Bob-Realm")
-        assert(shown["Elixir of the Mongoose"].Dana and not shown["Elixir of the Mongoose"].Eve,
+        assert(shown and shown[3003].Carl, client .. ": our own lists were not searched")
+        frame.handler(frame, "CHAT_MSG_ADDON", "GF1", "f#G1#" .. id .. ";3003;Dana", "WHISPER", "Bob-Realm")
+        frame.handler(frame, "CHAT_MSG_ADDON", "GF1", "f#G1#999999;3003;Eve", "WHISPER", "Bob-Realm")
+        -- an answer from v1.4.0 names the recipe instead of giving its ID
+        frame.handler(frame, "CHAT_MSG_ADDON", "GF1", "f#G1#" .. id .. ";Elixir of the Mongoose;Finn", "WHISPER", "Bob-Realm")
+        assert(shown["Elixir of the Mongoose"].Finn, client .. ": an answer from v1.4.0 was lost")
+        -- a crafter's profession link from another guild's answer reaches the window; a broken one does not
+        frame.handler(frame, "CHAT_MSG_ADDON", "GF1", "k#G1#" .. id .. ";Dana;" .. CARL, "WHISPER", "Bob-Realm")
+        frame.handler(frame, "CHAT_MSG_ADDON", "GF1", "k#G1#" .. id .. ";Eve;not a link", "WHISPER", "Bob-Realm")
+        assert(shownLinks.Dana == CARL and not shownLinks.Eve, client .. ": profession links from answers are wrong")
+        assert(shown[3003].Dana and not shown[3003].Eve,
             client .. ": answers were not merged, or an old answer was taken")
         local printed = table.concat(output, "\n")
         assert(printed:find("Elixir of the Mongoose: Carl", 1, true), client .. ": no craft summary in chat")

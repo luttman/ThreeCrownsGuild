@@ -10,6 +10,7 @@
 --   D;skill:hash,...  or D;-     my lists, sent when one changes, or as a reply to H (whisper)
 --   Q;skill                      "send me that list" (whisper)
 --   L;skill;hash;part;parts;data one piece of a list
+--   K;skill;hash;link            the profession link ("[Tailoring]"), sent before the pieces
 -- `skill` is the profession's skill line ID (171 = Alchemy). `data` is the sorted recipe IDs as
 -- base-36 differences ("2pk,1,3"). We only ask for a list whose hash differs from our copy, and
 -- only accept pieces of a list we asked for. A profession missing from a digest is dropped.
@@ -86,10 +87,19 @@ local function hash(text)
     return base36(h)
 end
 
+-- A list's hash covers its profession link too, so a new link is fetched like a new recipe.
+-- Without a link it is the hash v1.4.0 used.
+local function listHash(data, link) return hash(link and (data .. "\n" .. link) or data) end
+
+local function validLink(link) -- one chat link, short enough for a message
+    return type(link) == "string" and #link <= 200 and link:find("^|c.-|H[^|]+|h%[[^%]]+%]|h|r$") ~= nil
+end
+
 -- ---------------------------------------------------------------- names and guild
 
-local function me() return (UnitName("player")) end
-local function short(name) return (Ambiguate(name, "none")) end
+-- The same names as the rest of the addon: on Forever "First Surname". Lists are kept under these.
+local function me() return addon.ownChatName and addon.ownChatName() or (UnitName("player")) end
+local function short(name) return addon.chatName and addon.chatName(name) or (Ambiguate(name, "none")) end
 
 local function inGuild(name) -- whispers are only trusted from guildmates
     if not (IsInGuild() and GetNumGuildMembers and GetGuildRosterInfo) then return false end
@@ -158,10 +168,13 @@ local function scan()
     local data = encode(ids)
     local own = lists[me()] or {}
     lists[me()] = own
-    local h = hash(data)
+    -- the link opens this profession for guildmates ("[Tailoring]"); only our own window can make one
+    local okLink, link = pcall(T.GetTradeSkillListLink or function() end)
+    link = okLink and validLink(link) and link or nil
+    local h = listHash(data, link)
     if own[skill] and own[skill].hash == h then return end
     -- ponytail: a profession you unlearn stays listed; add a GetProfessions check if that matters
-    own[skill] = { hash = h, data = data, ts = time(), name = base.professionName }
+    own[skill] = { hash = h, data = data, link = link, ts = time(), name = base.professionName }
     changed()
 end
 
@@ -182,7 +195,7 @@ local serving = {}     -- [skill] = { [name] = true }: requests collected for on
 local served = {}      -- ["Name:skill"] = GetTime() we last answered them
 local lastReply = {}   -- [name] = GetTime() we last answered their H
 
-local function onDigest(sender, kind, text, dist)
+local function onDigest(sender, kind, text, dist, reply)
     local have = lists[sender] or {}
     local listed, count = {}, 0
     if text ~= "-" then
@@ -192,7 +205,7 @@ local function onDigest(sender, kind, text, dist)
             listed[skill] = true
             if not (have[skill] and have[skill].hash == h) then
                 asked[sender .. ":" .. skill] = { hash = h, parts = {} }
-                send("Q;" .. skill, "WHISPER", sender)
+                send("Q;" .. skill, "WHISPER", reply)
             end
         end
     end
@@ -200,17 +213,17 @@ local function onDigest(sender, kind, text, dist)
     if next(have) == nil then lists[sender] = nil end
     if kind == "H" and dist == "GUILD" and GetTime() - (lastReply[sender] or -math.huge) >= 60 then
         lastReply[sender] = GetTime()
-        send(digest("D"), "WHISPER", sender)
+        send(digest("D"), "WHISPER", reply)
     end
 end
 
-local function onRequest(sender, skill)
+local function onRequest(sender, skill, reply)
     local list = lists[me()] and lists[me()][skill]
     local key = sender .. ":" .. skill
     if not list or GetTime() - (served[key] or -math.huge) < 30 then return end
     served[key] = GetTime()
-    if serving[skill] then serving[skill][sender] = true; return end
-    serving[skill] = { [sender] = true }
+    if serving[skill] then serving[skill][reply] = true; return end
+    serving[skill] = { [reply] = true }
     C_Timer.After(2, function() -- several askers at once get one answer in guild chat
         local askers, target, n = serving[skill], nil, 0
         serving[skill] = nil
@@ -218,6 +231,10 @@ local function onRequest(sender, skill)
         local own = lists[me()] and lists[me()][skill]
         if not own then return end
         local parts = pieces(own.data)
+        if own.link then
+            local text = ("K;%d;%s;%s"):format(skill, own.hash, own.link)
+            if n > 1 then send(text, "GUILD") else send(text, "WHISPER", target) end
+        end
         for i, piece in ipairs(parts) do
             local text = ("L;%d;%s;%d;%d;%s"):format(skill, own.hash, i, #parts, piece)
             if n > 1 then send(text, "GUILD") else send(text, "WHISPER", target) end
@@ -233,23 +250,31 @@ local function onPiece(sender, skill, h, part, parts, piece)
     for i = 1, parts do if not want.parts[i] then return end end
     asked[key] = nil
     local data = table.concat(want.parts, ",", 1, parts)
-    if hash(data) ~= h or not decode(data) then return end
+    if listHash(data, want.link) ~= h or not decode(data) then return end
     lists[sender] = lists[sender] or {}
-    lists[sender][skill] = { hash = h, data = data, ts = time() }
+    lists[sender][skill] = { hash = h, data = data, link = want.link, ts = time() }
 end
 
-local function onMessage(text, dist, sender)
-    sender = short(sender)
+local function onLink(sender, skill, h, link)
+    local want = asked[sender .. ":" .. skill]
+    if want and want.hash == h and validLink(link) then want.link = link end
+end
+
+local function onMessage(text, dist, reply) -- reply: the sender as the game gave it, to whisper back
+    local sender = short(reply)
     if sender == me() or (dist ~= "GUILD" and not (dist == "WHISPER" and inGuild(sender))) then return end
     local kind, rest = text:match("^(%a);(.*)$")
     if kind == "H" or kind == "D" then
-        onDigest(sender, kind, rest, dist)
+        onDigest(sender, kind, rest, dist, reply)
     elseif kind == "Q" and dist == "WHISPER" then
         local skill = tonumber(rest)
-        if skill then onRequest(sender, skill) end
+        if skill then onRequest(sender, skill, reply) end
     elseif kind == "L" then
         local skill, h, part, parts, piece = rest:match("^(%d+);(%w+);(%d+);(%d+);([%w,]+)$")
         if skill then onPiece(sender, tonumber(skill), h, tonumber(part), tonumber(parts), piece) end
+    elseif kind == "K" then
+        local skill, h, link = rest:match("^(%d+);(%w+);(.+)$")
+        if skill then onLink(sender, tonumber(skill), h, link) end
     end
 end
 
@@ -265,6 +290,12 @@ frame:SetScript("OnEvent", function(_, event, ...)
         GuildFriendsDB = GuildFriendsDB or {}
         GuildFriendsDB.recipes = GuildFriendsDB.recipes or {}
         lists = GuildFriendsDB.recipes
+        if GuildFriendsDB.recipeNames ~= 2 then -- v1.4.0 kept lists under first names: start over, keep our own
+            local own = lists[UnitName("player")] or lists[me()]
+            wipe(lists)
+            lists[me()] = own
+            GuildFriendsDB.recipeNames = 2
+        end
         C_ChatInfo.RegisterAddonMessagePrefix(PREFIX)
         C_Timer.After(HELLO_DELAY, function()
             if IsInGuild() then send(digest("H"), "GUILD") end
@@ -313,8 +344,31 @@ local function recipeName(id)
     return spellNames[id] or nil
 end
 
+-- A result is keyed by recipe ID. v1.4.0 answered with the recipe's name, so a key can be a name too.
+function addon.RecipeName(key) return type(key) == "number" and recipeName(key) or tostring(key) end
+function addon.RecipeLink(key) -- a chat link to the recipe, or nil
+    if type(key) ~= "number" then return nil end
+    local link = C_Spell and C_Spell.GetSpellLink and C_Spell.GetSpellLink(key)
+    if not link and GetSpellLink then link = GetSpellLink(key) end
+    return type(link) == "string" and link or nil
+end
+
+addon.ValidProfessionLink = validLink
+
+-- The profession link of the crafter's list that holds this recipe, or nil.
+-- Links for the other guild's crafters come with their answers (see ThreeCrownsGuild.lua).
+function addon.ProfessionLink(crafter, recipeID)
+    for _, list in pairs(lists and lists[crafter] or {}) do
+        if list.link and type(recipeID) == "number" then
+            for _, id in ipairs(decode(list.data) or {}) do
+                if id == recipeID then return list.link end
+            end
+        end
+    end
+end
+
 -- Every list we hold (our own and our guildmates') that has a matching recipe.
--- query is lowercase. Exact names win over partial ones. Returns { [recipe] = { [crafter] = true } }, count.
+-- query is lowercase. Exact names win over partial ones. Returns { [recipeID] = { [crafter] = true } }, count.
 function addon.FindCrafters(query)
     local exact, partial = {}, {}
     if not lists or query == "" then return {}, 0 end
@@ -325,8 +379,8 @@ function addon.FindCrafters(query)
                 local lower = name and name:lower()
                 local into = lower == query and exact or (lower and lower:find(query, 1, true) and partial)
                 if into then
-                    into[name] = into[name] or {}
-                    into[name][crafter] = true
+                    into[id] = into[id] or {}
+                    into[id][crafter] = true
                 end
             end
         end
@@ -337,31 +391,96 @@ function addon.FindCrafters(query)
     return found, count
 end
 
--- The answer window: who can craft what, live while answers arrive.
+-- The answer window: who can craft what, live while answers arrive. Hover a recipe for its
+-- materials (the game's spell tooltip), click it to open the link, shift-click to put it in chat.
+local MAX_SHOWN = 5
 local window
-function addon.ShowCrafters(query, found, isOnline)
+
+local function showRecipeTooltip(row)
+    local link = addon.RecipeLink(row.key)
+    if not link then return end
+    GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+    pcall(GameTooltip.SetHyperlink, GameTooltip, link:match("|H(.-)|h"))
+    GameTooltip:Show()
+end
+
+local function clickRecipe(row)
+    local link = addon.RecipeLink(row.key)
+    if not link then return end
+    if IsModifiedClick("CHATLINK") and ChatEdit_InsertLink then
+        ChatEdit_InsertLink(link)
+    else
+        pcall(SetItemRef, link:match("|H(.-)|h"), link, "LeftButton")
+    end
+end
+
+local function createWindow()
     local skin = addon.Skin
-    if not window then
-        window = skin.Window("ThreeCrownsGuildCraftFrame", 360, 280, "Who can craft it?", "HIGH")
-        window.text = skin.Label(window, "GameFontHighlight", skin.colors.text)
-        window.text:SetPoint("TOPLEFT", 12, -44 - window.top)
-        window.text:SetPoint("BOTTOMRIGHT", -12, 12)
-        window.text:SetJustifyH("LEFT"); window.text:SetJustifyV("TOP"); window.text:SetWordWrap(true)
+    window = skin.Window("ThreeCrownsGuildCraftFrame", 360, 300, "Who can craft it?", "HIGH")
+    window.query = skin.Label(window, "GameFontHighlight", skin.colors.muted)
+    window.query:SetPoint("TOPLEFT", 12, -44 - window.top)
+    window.rows = {}
+    for i = 1, MAX_SHOWN do
+        local row = CreateFrame("Button", nil, window)
+        row:SetFrameLevel(window.drag:GetFrameLevel() + 1) -- above the drag area, or it takes the click
+        row:SetSize(336, 16)
+        local above = i == 1 and window.query or window.rows[i - 1].names
+        row:SetPoint("TOPLEFT", above, "BOTTOMLEFT", 0, i == 1 and -10 or -8)
+        row.label = skin.Label(row, "GameFontHighlight", skin.colors.gold)
+        row.label:SetPoint("LEFT"); row.label:SetJustifyH("LEFT")
+        row.names = skin.Label(window, "GameFontHighlight", skin.colors.text)
+        row.names:SetPoint("TOPLEFT", row, "BOTTOMLEFT", 0, -2); row.names:SetWidth(336)
+        row.names:SetJustifyH("LEFT"); row.names:SetWordWrap(true)
+        row:SetScript("OnEnter", showRecipeTooltip)
+        row:SetScript("OnLeave", function() GameTooltip:Hide() end)
+        row:SetScript("OnClick", clickRecipe)
+        window.rows[i] = row
     end
-    local lines, recipes = { "Search: " .. query }, {}
-    for recipe in pairs(found) do recipes[#recipes + 1] = recipe end
-    table.sort(recipes)
-    for _, recipe in ipairs(recipes) do
-        local names = {}
-        for name in pairs(found[recipe]) do
-            names[#names + 1] = isOnline(name) and ("|cff40ff40" .. name .. "|r") or name
+    -- a crafter's name is their profession link: click it to see everything they can make
+    window.links = {} -- the inner part of a link -> the whole link, for shift-click into chat
+    window:SetHyperlinksEnabled(true)
+    window:SetScript("OnHyperlinkClick", function(_, inner, text, button)
+        if IsModifiedClick("CHATLINK") and ChatEdit_InsertLink then
+            ChatEdit_InsertLink(window.links[inner] or text)
+        else
+            pcall(SetItemRef, inner, text, button)
         end
-        table.sort(names)
-        lines[#lines + 1] = "\n|cffffd100" .. recipe .. "|r\n" .. table.concat(names, ", ")
+    end)
+    window.footer = skin.Label(window, "GameFontHighlight", skin.colors.muted)
+    window.footer:SetPoint("BOTTOMLEFT", 12, 10); window.footer:SetWidth(336); window.footer:SetJustifyH("LEFT")
+end
+
+function addon.ShowCrafters(query, found, isOnline, links) -- links: { [name] = link } from answers
+    if not window then createWindow() end
+    window.query:SetText("Search: " .. query)
+    local keys = {}
+    for key in pairs(found) do keys[#keys + 1] = key end
+    table.sort(keys, function(a, b) return addon.RecipeName(a) < addon.RecipeName(b) end)
+    for i, row in ipairs(window.rows) do
+        local key = keys[i]
+        row.key = key
+        row:SetShown(key ~= nil); row.names:SetShown(key ~= nil)
+        if key then
+            local names, sorted = {}, {}
+            for name in pairs(found[key]) do sorted[#sorted + 1] = name end
+            table.sort(sorted)
+            for _, name in ipairs(sorted) do
+                local text = isOnline(name) and ("|cff40ff40" .. name .. "|r") or name
+                local link = addon.ProfessionLink(name, key) or (links and links[name])
+                local inner = link and link:match("|H(.-)|h")
+                if inner then
+                    window.links[inner] = link
+                    text = "|H" .. inner .. "|h" .. text .. "|h"
+                end
+                names[#names + 1] = text
+            end
+            row.label:SetText("[" .. addon.RecipeName(key) .. "]")
+            row.names:SetText(table.concat(names, ", "))
+        end
     end
-    if not recipes[1] then lines[#lines + 1] = "\nWaiting for answers..." end
-    lines[#lines + 1] = "\n|cff40ff40Green|r = online now."
-    window.text:SetText(table.concat(lines, "\n"))
+    local more = #keys > MAX_SHOWN and ("%d more, search for a longer name. "):format(#keys - MAX_SHOWN) or ""
+    window.footer:SetText(keys[1] and (more .. "|cff40ff40Green|r = online. Hover a recipe for its materials, click a name for their profession.")
+        or "Waiting for answers...")
     window:Show()
 end
 

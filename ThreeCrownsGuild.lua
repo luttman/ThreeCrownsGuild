@@ -77,6 +77,7 @@ local function ownChatName()
     if isForever and GetUnitName then return GetUnitName("player") end
     return UnitName("player")
 end
+if addon then addon.chatName, addon.ownChatName = chatName, ownChatName end -- Recipes.lua names players the same way
 
 local function chatLocked()
     return C_ChatInfo and C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown()
@@ -526,13 +527,18 @@ end
 -- ---------------------------------------------------------------- craft search
 -- /tcgcraft <item> (or the search box) asks every guild over the channels: kind F, body id;query.
 -- Each client answers from the recipe lists it holds (its own and its guildmates', see Recipes.lua)
--- by whisper: kind f, body id;recipe;name,name. So offline crafters are found while a guildmate is on.
-local craft -- the open search: { id, query, at, found = { [recipe] = { [name] = true } } }
+-- by whisper: kind f, body id;recipeID;name,name (v1.4.0 sent the recipe's name). So offline crafters
+-- are found while a guildmate is on. Another guild's answer also sends each crafter's profession link:
+-- kind k, body id;name;link. Our own guild's links are in the lists we hold.
+local craft -- the open search: { id, query, at, found = { [recipeID or name] = { [name] = true } }, links = { [name] = link } }
 local function isOnline(name) return peers[name] ~= nil or name == UnitName("player") end
+local function showCraft()
+    if addon.ShowCrafters then addon.ShowCrafters(craft.query, craft.found, isOnline, craft.links) end
+end
 local function addCrafters(recipe, names)
     craft.found[recipe] = craft.found[recipe] or {}
     for name in pairs(names) do craft.found[recipe][name] = true end
-    if addon.ShowCrafters then addon.ShowCrafters(craft.query, craft.found, isOnline) end
+    showCraft()
 end
 
 local function craftSummary(id)
@@ -542,7 +548,8 @@ local function craftSummary(id)
         local list = {}
         for name in pairs(names) do list[#list + 1] = isOnline(name) and (name .. " (online)") or name end
         table.sort(list)
-        lines[#lines + 1] = recipe .. ": " .. table.concat(list, ", ")
+        -- a link, so the materials are one click away
+        lines[#lines + 1] = (addon.RecipeLink(recipe) or addon.RecipeName(recipe)) .. ": " .. table.concat(list, ", ")
     end
     table.sort(lines)
     if not lines[1] then lines[1] = ("Nobody found who can craft \"%s\"."):format(craft.query) end
@@ -556,20 +563,22 @@ local function craftQuery(text)
     text = strtrim(text):lower():sub(1, 60)
     if #text < 3 then return print(GREEN .. "[TCG]|r Usage: /tcgcraft <item name or link>, at least 3 letters.") end
     if craft and GetTime() - craft.at < 5 then return print(GREEN .. "[TCG]|r Wait a few seconds between searches.") end
-    craft = { id = tostring(math.random(100000, 999999)), query = text, at = GetTime(), found = {} }
+    craft = { id = tostring(math.random(100000, 999999)), query = text, at = GetTime(), found = {}, links = {} }
     for recipe, names in pairs((addon.FindCrafters(text))) do addCrafters(recipe, names) end
-    if addon.ShowCrafters then addon.ShowCrafters(craft.query, craft.found, isOnline) end
+    showCraft()
     send("F", craft.id .. ";" .. text)
     local id = craft.id
     C_Timer.After(5, function() craftSummary(id) end)
 end
 
-local function answerCraft(sender, body)
+local function answerCraft(sender, tag, body)
     local id, query = strsplit(";", body or "", 2)
     if not (id and query and addon.FindCrafters) or #query < 3 then return end
+    -- the asker holds its own guild's lists and links, so only another guild gets links from us
+    local sameGuild, linked, delay = tag == myTag(), {}, 0
     local found, recipes = addon.FindCrafters(query), {}
     for recipe in pairs(found) do recipes[#recipes + 1] = recipe end
-    table.sort(recipes)
+    table.sort(recipes, function(a, b) return addon.RecipeName(a) < addon.RecipeName(b) end)
     for i = 1, math.min(3, #recipes) do -- ponytail: 3 recipes per answer, names cut at ~200 characters
         local recipe, list, size = recipes[i], {}, 0
         for name in pairs(found[recipe]) do
@@ -577,15 +586,33 @@ local function answerCraft(sender, body)
             list[#list + 1], size = name, size + #name + 1
         end
         -- spread out, so every client that heard the question does not whisper at the same moment
-        C_Timer.After(i * 0.3 + math.random(), function()
+        delay = delay + 0.3
+        local at = delay + math.random()
+        C_Timer.After(at, function()
             whisper(sender, "f", ("%s;%s;%s"):format(id, recipe, table.concat(list, ",")))
         end)
+        for _, name in ipairs(list) do -- ponytail: every crafter's link, one whisper each; cap it if guilds grow large
+            local link = not sameGuild and not linked[name] and addon.ProfessionLink and addon.ProfessionLink(name, recipe)
+            if link then
+                linked[name], delay = true, delay + 0.3
+                C_Timer.After(delay + math.random(), function() whisper(sender, "k", ("%s;%s;%s"):format(id, name, link)) end)
+            end
+        end
     end
+end
+
+local function receiveCraftLink(body)
+    local id, name, link = strsplit(";", body or "", 3)
+    if not (craft and id == craft.id and name and addon.ValidProfessionLink and addon.ValidProfessionLink(link)) then return end
+    if craft.links[name] then return end
+    craft.links[name] = link
+    showCraft()
 end
 
 local function receiveCraft(body)
     local id, recipe, names = strsplit(";", body or "", 3)
     if not (craft and id == craft.id and recipe and names) then return end
+    recipe = tonumber(recipe) or recipe
     local set = {}
     for name in names:gmatch("[^,]+") do set[name] = true end
     addCrafters(recipe, set)
@@ -1053,10 +1080,13 @@ local function onAddonMsg(text, sender, fromChannelChat)
         receiveMissed(name, body)
         return
     elseif kind == "F" then
-        answerCraft(sender, body)
+        answerCraft(sender, tag, body)
         return
     elseif kind == "f" then
         receiveCraft(body)
+        return
+    elseif kind == "k" then
+        receiveCraftLink(body)
         return
     elseif kind == "C" then
         local class, msg = strsplit(";", body or "", 2)
@@ -1634,7 +1664,7 @@ ev:SetScript("OnEvent", function(_, event, ...)
             if not configured then stats.noConfig = stats.noConfig + 1 end
             -- The channel roster the client gives us is incomplete, so it is not used as a filter:
             -- a configured guild tag and a known presence kind are enough.
-            if configured and (kind == "P" or kind == "R" or kind == "Q" or kind == "X" or kind == "H" or kind == "h" or kind == "f") then
+            if configured and (kind == "P" or kind == "R" or kind == "Q" or kind == "X" or kind == "H" or kind == "h" or kind == "f" or kind == "k") then
                 onAddonMsg(text, sender)
             end
         end

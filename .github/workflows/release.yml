@@ -24,6 +24,7 @@ jobs:
           lua5.1 tests/guild_sync.lua
           lua5.1 tests/startup.lua
           lua5.1 tests/recipes.lua
+          lua5.1 tests/craft_window.lua
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
