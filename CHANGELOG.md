@@ -1,3 +1,9 @@
+## v1.5.0
+
+- Fixes crafters shown twice in the craft search, for example "Majkah" and "Majkah Hawks". Recipe lists saved under first names are cleared once. Your own list is kept, and guildmates' lists come back within a minute of login.
+- In the **Who can craft it?** window, hover a recipe to see its materials. Click it to open its link, or shift-click it to put the link in chat. The chat summary links the recipe too.
+- Click a crafter's name to see their whole profession. Shift-click puts their profession link in chat. This works for both guilds once the crafter has opened their profession window with this version.
+
 ## v1.4.0
 
 - Craft search: `/tcgcraft <item>`, or the new **Who can craft...** box in the window, asks every guild who can craft an item. Shift-click an item to search for it. A window lists the crafters, green when they're online, and a summary appears in chat.
