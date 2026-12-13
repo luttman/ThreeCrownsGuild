@@ -18,11 +18,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y lua5.1
       - name: Check Lua syntax and run tests
         run: |
-          luac5.1 -p ThreeCrownsGuild.lua Skin.lua Settings.lua Minimap.lua
+          luac5.1 -p ThreeCrownsGuild.lua Skin.lua Settings.lua Minimap.lua Recipes.lua
           lua5.1 tests/name_display.lua
           lua5.1 tests/forever_only.lua
           lua5.1 tests/guild_sync.lua
           lua5.1 tests/startup.lua
+          lua5.1 tests/recipes.lua
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')

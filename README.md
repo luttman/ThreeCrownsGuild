@@ -19,7 +19,7 @@ TCGp:Guild Two:G2
 
 Include one `TCGp` line per guild, including your own. A single guild needs only its own line.
 
-The addon uses two channels with the same password: the channel from the `TCGc` line (the backup, which older versions use) and a built-in main channel, `Threecrownsgchat2`. It sends on both and listens on both, and shows each message once. If one channel stops working, the other still carries chat. Run `/tc status` to see which channels you are in.
+The addon uses two channels with the same password: the main channel from the `TCGc` line, which older versions also use, and a built-in backup channel, `Threecrownsgchat2`. It sends on both and listens on both, and shows each message once. If one channel stops working, the other still carries chat. Run `/tc status` to see which channels you are in.
 
 ## Commands
 
@@ -30,6 +30,16 @@ The addon uses two channels with the same password: the channel from the `TCGc` 
 | `/tcg settings` | Open the settings tab |
 | `/tc lfm` | Open the LFM dialog |
 | `/tcg help` | Show all chat commands |
+| `/tcgcraft <item>` | Ask every guild who can craft an item. You can shift-click the item |
+| `/tc recipes` | Show your recipe lists and the ones your guildmates shared |
+
+## Craft search
+
+When you open a profession window, the addon saves the recipes you know and shares them with
+guildmates who run the addon. To find a crafter, use `/tcgcraft <item>` or the **Who can craft...**
+box in the window. Every player with the addon answers from the lists they hold, so offline
+crafters are found while someone from their guild is online. Craft search needs WoW Forever.
+
 ## Publishing to GitHub and CurseForge
 
 GitHub Actions checks the Lua code on pushes and pull requests. A version tag such as `v0.1.0`

@@ -170,6 +170,9 @@ for _, client in ipairs({ "forever", "tbc" }) do
     assert(env.SLASH_THREECROWNSGUILD1 == "/tcg" and env.SLASH_THREECROWNSGUILDTOOLS1 == "/tc", client)
     assert(type(env.SlashCmdList.THREECROWNSGUILD) == "function", client)
     assert(filters.CHAT_MSG_CHANNEL and filters.CHAT_MSG_CHANNEL_NOTICE, client)
+    -- before Guild Info loads, the built-in backup channel is hidden already
+    assert(filters.CHAT_MSG_CHANNEL_JOIN(nil, nil, "", "Bob", "", "6. Threecrownsgchat2"), client .. ": built-in backup channel shown before Guild Info")
+    assert(not filters.CHAT_MSG_CHANNEL_JOIN(nil, nil, "", "Bob", "", "2. Trade"), client .. ": hid another channel before Guild Info")
     local frame = frames[#frames]
     assert(frame.events.PLAYER_LOGIN and frame.events.CHAT_MSG_CHANNEL and frame.events.CHAT_MSG_GUILD, client)
     frame.handler(frame, "PLAYER_LOGIN")
@@ -185,6 +188,7 @@ for _, client in ipairs({ "forever", "tbc" }) do
     assert(#output == 6 and output[4]:find("guildTag=") and output[5]:find("channel events ours/secret=0/0", 1, true), client)
     frame.handler(frame, "GUILD_ROSTER_UPDATE")
     assert(guildInfoReads == 1, client)
+    assert(env.GuildFriendsDB.lastChannel == "TestChannel", client .. ": the backup channel was not remembered for the next login")
     inCombat = true
     frame.handler(frame, "GUILD_ROSTER_UPDATE")
     ticker()
@@ -195,7 +199,7 @@ for _, client in ipairs({ "forever", "tbc" }) do
         nil, nil, nil, nil, nil, nil, nil, nil, "TestChannel"), client .. ": lockdown lost the last config")
     -- join notices carry the channel only as "5. Name" or as a number
     assert(filters.CHAT_MSG_CHANNEL_JOIN(nil, nil, "", "Bob", "", "5. TestChannel"), client .. ": join notice with a numbered name was shown")
-    assert(filters.CHAT_MSG_CHANNEL_JOIN(nil, nil, "", "Bob", "", "6. Threecrownsgchat2"), client .. ": main channel join notice was shown")
+    assert(filters.CHAT_MSG_CHANNEL_JOIN(nil, nil, "", "Bob", "", "6. Threecrownsgchat2"), client .. ": built-in backup channel join notice was shown")
     assert(not filters.CHAT_MSG_CHANNEL_JOIN(nil, nil, "", "Bob", "", "2. Trade"), client .. ": hid a join notice of another channel")
     -- a notice that names our channel in any argument is hidden; a chat line that only mentions it is not
     assert(filters.CHAT_MSG_CHANNEL_LEAVE(nil, nil, "Bob left TestChannel"), client .. ": notice naming the channel in its text was shown")
@@ -338,11 +342,19 @@ for _, client in ipairs({ "forever", "tbc" }) do
             "Presence hid the channel result or the channel echo was not counted")
         local joined, checked = 0, 0
         for _, line in ipairs(output) do
-            if line:find("Joined backup channel", 1, true) then joined = joined + 1 end
+            if line:find("Joined main channel", 1, true) then joined = joined + 1 end
             if line:find("Channel check OK", 1, true) then checked = checked + 1 end
         end
         assert(joined == 0 and checked == 0, "Join or channel check text shown without the debug setting")
-        assert(addedChannel == "TestChannel", "The joined channel was not kept in a chat window")
+        -- "Leave the shared channels unticked in chat" is on by default: the addon does not tick them
+        assert(env.GuildFriendsDB.untickChannels == true and addedChannel == nil, "The channel was ticked by default")
+        -- with the setting off, a join keeps the channel in a chat window
+        env.GuildFriendsDB.untickChannels = false
+        local joinsBefore = #joins
+        env.StaticPopupDialogs.THREECROWNSGUILD_JOIN.OnAccept()
+        assert(#joins > joinsBefore and addedChannel, "The joined channel was not kept in a chat window")
+        while #joins > joinsBefore do table.remove(joins) end
+        env.GuildFriendsDB.untickChannels = true
         local filter = assert(filters.CHAT_MSG_SYSTEM)
         local offline = env.ERR_CHAT_PLAYER_NOT_FOUND_S:format("Bob Realm")
         assert(filter(nil, nil, offline) and filter(nil, nil, offline), "Background whisper notice was shown")
@@ -625,8 +637,12 @@ for _, client in ipairs({ "forever", "tbc" }) do
     fake.checkLevels(env.ThreeCrownsGuildLFM, client .. ": LFM window")
     env.GetNumGuildMembers = function() return 1 end
     env.GetGuildRosterInfo = function() return "Anna-Realm", nil, nil, 70, nil, "Zone", nil, nil, true, nil, "MAGE" end
+    env.ChatEdit_InsertLink = function() return false end -- no chat box is open
     env.SlashCmdList.THREECROWNSGUILD("") -- opens the main window
     local main = assert(env.ThreeCrownsGuildFrame, client .. ": main window was not built")
+    -- shift-clicking an item while the craft search box has focus types its name
+    env.ChatEdit_InsertLink("|cff1eff00|Hitem:13452::::|h[Elixir of the Mongoose]|h|r")
+    assert(main.search.text == "Elixir of the Mongoose", client .. ": a shift-clicked item did not fill the search box")
     hardwareInput = true
     main.scripts.OnShow(main)
     hardwareInput = false
@@ -782,7 +798,7 @@ for _, client in ipairs({ "forever", "tbc" }) do
         assert(announced, client .. ": the player was not told that we are asking")
     end
 
-    -- main + backup: the main channel is built in, Guild Info's channel stays as the backup
+    -- main + backup: Guild Info's channel is the main one, Threecrownsgchat2 is built in as the backup
     do
         local history = env.GuildFriendsDB.history
         mainChannelID = 6
@@ -792,7 +808,7 @@ for _, client in ipairs({ "forever", "tbc" }) do
         ticker()
         local joinedMain = false
         for i = linesBefore + 1, #output do
-            if output[i]:find("Joined main channel (/6)", 1, true) then joinedMain = true end
+            if output[i]:find("Joined backup channel (/6)", 1, true) then joinedMain = true end
         end
         env.GuildFriendsDB.debug = false
         assert(joinedMain, client .. ": no debug notice for the main channel")
@@ -822,6 +838,40 @@ for _, client in ipairs({ "forever", "tbc" }) do
         env.SlashCmdList.THREECROWNSGUILD("Hello backup")
         hardwareInput = false
         assert(#sent == sentBefore + 1 and sentTo[#sentTo] == 5, client .. ": sending without the main channel failed")
+    end
+
+    -- craft search: a question from another guild is answered by whisper; our own question gets answers
+    if client == "forever" then
+        local shown
+        addon.FindCrafters = function(query)
+            if query == "elixir of the mongoose" then return { ["Elixir of the Mongoose"] = { Carl = true } }, 1 end
+            return {}, 0
+        end
+        addon.ShowCrafters = function(_, found) shown = found end
+        local function line(text) return "GF1@" .. env.C_EncodingUtil.EncodeBase64(text) end
+        time = time + 10
+        local before = #whispers
+        receive("TestChannel", line("F#G2#123456;elixir of the mongoose"), "Bob-Realm")
+        assert(#whispers == before + 1 and whispers[#whispers] == "f#G1#123456;Elixir of the Mongoose;Carl",
+            client .. ": a craft question was not answered: " .. tostring(whispers[#whispers]))
+        receive("TestChannel", line("F#G2#123457;nothing like this"), "Bob-Realm")
+        assert(#whispers == before + 1, client .. ": answered a craft question with no match")
+
+        local sentBefore = #sent
+        hardwareInput = true
+        env.SlashCmdList.THREECROWNSGUILDCRAFT("|cffffffff|Hitem:13452::::|h[Elixir of the Mongoose]|h|r")
+        hardwareInput = false
+        assert(#sent > sentBefore, client .. ": the craft question was not sent")
+        local question = env.C_EncodingUtil.DecodeBase64(sent[#sent]:sub(5))
+        local id = question:match("^F#G1#(%d+);elixir of the mongoose$")
+        assert(id, client .. ": wrong craft question: " .. tostring(question))
+        assert(shown and shown["Elixir of the Mongoose"].Carl, client .. ": our own lists were not searched")
+        frame.handler(frame, "CHAT_MSG_ADDON", "GF1", "f#G1#" .. id .. ";Elixir of the Mongoose;Dana", "WHISPER", "Bob-Realm")
+        frame.handler(frame, "CHAT_MSG_ADDON", "GF1", "f#G1#999999;Elixir of the Mongoose;Eve", "WHISPER", "Bob-Realm")
+        assert(shown["Elixir of the Mongoose"].Dana and not shown["Elixir of the Mongoose"].Eve,
+            client .. ": answers were not merged, or an old answer was taken")
+        local printed = table.concat(output, "\n")
+        assert(printed:find("Elixir of the Mongoose: Carl", 1, true), client .. ": no craft summary in chat")
     end
 
     -- /tc blocked: what the game hides and what we drop

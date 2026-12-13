@@ -89,7 +89,9 @@ local function chanId()
     return nil
 end
 
--- The main channel is built in. Guild Info's channel stays as the backup that older versions still use.
+-- The guild's main channel is the one in Guild Info (TCGc). The backup channel is built in, so chat
+-- still works if the Guild Info channel stops working. In the code, MAIN_CHANNEL, mainId, "main" and
+-- mainRx name the built-in backup channel; chanId and "backup" name the Guild Info channel.
 -- We use both: send on both, listen on both, and show each message once.
 local MAIN_CHANNEL = "Threecrownsgchat2"
 local function mainId()
@@ -99,10 +101,10 @@ local function mainId()
     return nil
 end
 
-local function channelIds() -- every channel we are in, without duplicates
+local function channelIds() -- every channel we are in, without duplicates, the Guild Info channel first
     local ids, a, b = {}, chanId(), mainId()
-    if b then ids[#ids + 1] = b end
-    if a and a ~= b then ids[#ids + 1] = a end
+    if a then ids[#ids + 1] = a end
+    if b and b ~= a then ids[#ids + 1] = b end
     return ids
 end
 
@@ -519,6 +521,74 @@ local function chatInput(callback, ...)
     local ok, err = pcall(callback, ...)
     sendingFromInput = previous
     if not ok then error(err) end
+end
+
+-- ---------------------------------------------------------------- craft search
+-- /tcgcraft <item> (or the search box) asks every guild over the channels: kind F, body id;query.
+-- Each client answers from the recipe lists it holds (its own and its guildmates', see Recipes.lua)
+-- by whisper: kind f, body id;recipe;name,name. So offline crafters are found while a guildmate is on.
+local craft -- the open search: { id, query, at, found = { [recipe] = { [name] = true } } }
+local function isOnline(name) return peers[name] ~= nil or name == UnitName("player") end
+local function addCrafters(recipe, names)
+    craft.found[recipe] = craft.found[recipe] or {}
+    for name in pairs(names) do craft.found[recipe][name] = true end
+    if addon.ShowCrafters then addon.ShowCrafters(craft.query, craft.found, isOnline) end
+end
+
+local function craftSummary(id)
+    if not craft or craft.id ~= id then return end
+    local lines = {}
+    for recipe, names in pairs(craft.found) do
+        local list = {}
+        for name in pairs(names) do list[#list + 1] = isOnline(name) and (name .. " (online)") or name end
+        table.sort(list)
+        lines[#lines + 1] = recipe .. ": " .. table.concat(list, ", ")
+    end
+    table.sort(lines)
+    if not lines[1] then lines[1] = ("Nobody found who can craft \"%s\"."):format(craft.query) end
+    for _, line in ipairs(lines) do print(GREEN .. "[TCG]|r " .. line) end
+end
+
+local function craftQuery(text)
+    if not addon.FindCrafters then return print(GREEN .. "[TCG]|r The craft search needs WoW: Forever.") end
+    text = text or ""
+    text = (text:match("%[(.-)%]") or text):gsub("[;#|]", "") -- an item link counts as its name
+    text = strtrim(text):lower():sub(1, 60)
+    if #text < 3 then return print(GREEN .. "[TCG]|r Usage: /tcgcraft <item name or link>, at least 3 letters.") end
+    if craft and GetTime() - craft.at < 5 then return print(GREEN .. "[TCG]|r Wait a few seconds between searches.") end
+    craft = { id = tostring(math.random(100000, 999999)), query = text, at = GetTime(), found = {} }
+    for recipe, names in pairs((addon.FindCrafters(text))) do addCrafters(recipe, names) end
+    if addon.ShowCrafters then addon.ShowCrafters(craft.query, craft.found, isOnline) end
+    send("F", craft.id .. ";" .. text)
+    local id = craft.id
+    C_Timer.After(5, function() craftSummary(id) end)
+end
+
+local function answerCraft(sender, body)
+    local id, query = strsplit(";", body or "", 2)
+    if not (id and query and addon.FindCrafters) or #query < 3 then return end
+    local found, recipes = addon.FindCrafters(query), {}
+    for recipe in pairs(found) do recipes[#recipes + 1] = recipe end
+    table.sort(recipes)
+    for i = 1, math.min(3, #recipes) do -- ponytail: 3 recipes per answer, names cut at ~200 characters
+        local recipe, list, size = recipes[i], {}, 0
+        for name in pairs(found[recipe]) do
+            if size + #name > 200 then break end
+            list[#list + 1], size = name, size + #name + 1
+        end
+        -- spread out, so every client that heard the question does not whisper at the same moment
+        C_Timer.After(i * 0.3 + math.random(), function()
+            whisper(sender, "f", ("%s;%s;%s"):format(id, recipe, table.concat(list, ",")))
+        end)
+    end
+end
+
+local function receiveCraft(body)
+    local id, recipe, names = strsplit(";", body or "", 3)
+    if not (craft and id == craft.id and recipe and names) then return end
+    local set = {}
+    for name in names:gmatch("[^,]+") do set[name] = true end
+    addCrafters(recipe, set)
 end
 
 -- ---------------------------------------------------------------- LFM
@@ -982,6 +1052,12 @@ local function onAddonMsg(text, sender, fromChannelChat)
     elseif kind == "h" then
         receiveMissed(name, body)
         return
+    elseif kind == "F" then
+        answerCraft(sender, body)
+        return
+    elseif kind == "f" then
+        receiveCraft(body)
+        return
     elseif kind == "C" then
         local class, msg = strsplit(";", body or "", 2)
         local p = peers[name] or { level = 0, zone = "" }
@@ -1090,6 +1166,22 @@ local function createUI()
     else
         lfmButton:SetPoint("RIGHT", f.close, "LEFT", -6, 0)
     end
+    -- who can craft it: the same search as /tcgcraft
+    local search = editBox(f, 170)
+    search:SetPoint("RIGHT", lfmButton, "LEFT", -6, 0)
+    search:SetScript("OnEnterPressed", function(s) chatInput(craftQuery, s:GetText()); s:SetText(""); s:ClearFocus() end)
+    local hint = skin.Label(search, "GameFontHighlight", colors.muted)
+    hint:SetPoint("LEFT", 6, 0); hint:SetText("Who can craft...")
+    search:SetScript("OnTextChanged", function(s) hint:SetShown(s:GetText() == "") end)
+    f.search = search
+    -- Shift-click an item while the box has focus: its name goes in. The game only puts links into
+    -- chat boxes, so we follow its insert call; a hook runs after the game's code and changes none of it.
+    local function insertLink(link)
+        local name = type(link) == "string" and search:HasFocus() and link:match("|h%[(.-)%]|h")
+        if name then search:SetText(name) end
+    end
+    if ChatFrameUtil and ChatFrameUtil.InsertLink then hooksecurefunc(ChatFrameUtil, "InsertLink", insertLink) end
+    if ChatEdit_InsertLink then hooksecurefunc("ChatEdit_InsertLink", insertLink) end
     local _, Select = skin.Tabs(f, { { "chat", "Chat", 56 }, { "settings", "Settings", 70 } }, selectPage, f.blizzard and 10 or 150, -7 - top)
     selectTab = Select
 
@@ -1221,6 +1313,10 @@ local joinedNotice -- channel name the join notice was printed for
 local lastRejoin = -math.huge
 
 local function showInChat(name)
+    -- During a boss fight the game hides chat text from addons, so the filters cannot hide our lines.
+    -- Players who untick the channels to keep them out of sight there can tell us to leave them so.
+    -- ponytail: if the client then refuses to send to them, the player ticks them again
+    if db and db.untickChannels then return end
     local frame = DEFAULT_CHAT_FRAME
     name = name or cfg.channel
     if not (name and frame) then return end
@@ -1291,6 +1387,7 @@ local function reloadConfig()
         joinBlocked, lastPasswordTry, backupFails, mainFails, inactiveFails = false, {}, 0, 0, 0
     end
     cfg = c
+    if db and c.channel then db.lastChannel = c.channel end -- hides the Guild Info channel before Guild Info loads next time
 end
 
 -- When the lock ends after at least 30 s, refresh who is online, then ask one player what we missed.
@@ -1331,7 +1428,7 @@ local function tick()
             -- a rejoin that does not help is shown to everyone, so wait 1, 2, 4 ... at most 5 minutes
             if GetTime() - lastRejoin >= retryDelay(60, inactiveFails) then
                 lastRejoin, stats.rejoins, inactiveFails = GetTime(), stats.rejoins + 1, inactiveFails + 1
-                debugPrint("The backup channel is inactive. Joining it again...")
+                debugPrint("The main channel is inactive. Joining it again...")
                 note("leave(inactive)")
                 LeaveChannelByName(cfg.channel)
                 C_Timer.After(2, joinChannel)
@@ -1340,7 +1437,7 @@ local function tick()
         end
         if id and joinedNotice ~= cfg.channel then
             joinedNotice, channelCheck = cfg.channel, nil
-            debugPrint(("Joined backup channel (/%d)."):format(id))
+            debugPrint(("Joined main channel (/%d)."):format(id))
             -- The client refuses /<number> for a channel in no chat window, so keep it in one;
             -- hideChannel keeps its messages out of sight. Older versions removed it everywhere.
             showInChat()
@@ -1354,7 +1451,7 @@ local function tick()
             mainFails = 0
             if mainNotice ~= MAIN_CHANNEL then
                 mainNotice = MAIN_CHANNEL
-                debugPrint(("Joined main channel (/%d)."):format(mainId()))
+                debugPrint(("Joined backup channel (/%d)."):format(mainId()))
                 showInChat(MAIN_CHANNEL)
             end
         elseif not joinBlocked then
@@ -1405,19 +1502,31 @@ local function hideChannel(ev, _, _, ...)
     if hidden then stats.linesHidden = stats.linesHidden + 1 end
     return hidden
 end
+-- Before Guild Info loads, the built-in channel and the Guild Info channel from the last session are hidden too.
+local function hiddenNames()
+    local backup = cfg.channel or (db and db.lastChannel)
+    return MAIN_CHANNEL:lower(), type(backup) == "string" and backup ~= "" and backup:lower() or nil
+end
+local function isOurs(name)
+    if secret(name) or type(name) ~= "string" then return false end
+    local main, backup = hiddenNames()
+    name = name:lower()
+    return name == main or name == backup
+end
 function hideChannelNow(ev, ...)
     if db and db.debug == true then return false end
     local full, number, base = select(4, ...), select(8, ...), select(9, ...)
-    if channelKind(base) then return true end
-    if type(full) == "string" and not secret(full) and channelKind((full:gsub("^%d+%.%s*", ""))) then return true end
+    if isOurs(base) then return true end
+    if type(full) == "string" and not secret(full) and isOurs((full:gsub("^%d+%.%s*", ""))) then return true end
     if type(number) == "number" and not secret(number) and number > 0 and (number == chanId() or number == mainId()) then return true end
-    if ev ~= "CHAT_MSG_CHANNEL" and cfg.channel then
-        local mine, parts = cfg.channel:lower(), {}
+    if ev ~= "CHAT_MSG_CHANNEL" then
+        local main, backup = hiddenNames()
+        local parts = {}
         for n = 1, 9 do
             local v = select(n, ...)
             if type(v) == "string" and not secret(v) then
                 local text = v:lower()
-                if text:find(mine, 1, true) or text:find(MAIN_CHANNEL:lower(), 1, true) then return true end
+                if text:find(main, 1, true) or (backup and text:find(backup, 1, true)) then return true end
             end
             parts[n] = secret(v) and "?" or tostring(v)
         end
@@ -1525,7 +1634,7 @@ ev:SetScript("OnEvent", function(_, event, ...)
             if not configured then stats.noConfig = stats.noConfig + 1 end
             -- The channel roster the client gives us is incomplete, so it is not used as a filter:
             -- a configured guild tag and a known presence kind are enough.
-            if configured and (kind == "P" or kind == "R" or kind == "Q" or kind == "X" or kind == "H" or kind == "h") then
+            if configured and (kind == "P" or kind == "R" or kind == "Q" or kind == "X" or kind == "H" or kind == "h" or kind == "f") then
                 onAddonMsg(text, sender)
             end
         end
@@ -1545,6 +1654,7 @@ ev:SetScript("OnEvent", function(_, event, ...)
         if db.lfm == nil then db.lfm = true end
         if db.surname == nil then db.surname = true end
         if db.minimapButton == nil then db.minimapButton = true end
+        if db.untickChannels == nil then db.untickChannels = true end
         db.history = db.history or {}
         db.nicks = db.nicks or {}
         db.favoriteDungeons = db.favoriteDungeons or {}
@@ -1614,6 +1724,9 @@ SlashCmdList.THREECROWNSGUILD = function(msg)
     end
 end
 
+SLASH_THREECROWNSGUILDCRAFT1 = "/tcgcraft"
+SlashCmdList.THREECROWNSGUILDCRAFT = function(msg) chatInput(craftQuery, msg) end
+
 SLASH_THREECROWNSGUILDTOOLS1 = "/tc"
 SlashCmdList.THREECROWNSGUILDTOOLS = function(msg)
     msg = strtrim(msg)
@@ -1631,6 +1744,8 @@ SlashCmdList.THREECROWNSGUILDTOOLS = function(msg)
         chatInput(sendLFM, msg:sub(5), tank, healer, dps)
     elseif command == "who" then
         lastQuery = 0; chatInput(requestWho)
+    elseif command == "recipes" then
+        if addon.RecipeStatus then addon.RecipeStatus() end
     elseif command == "status" then
         local n = 0
         for _ in pairs(peers) do n = n + 1 end
@@ -1643,7 +1758,7 @@ SlashCmdList.THREECROWNSGUILDTOOLS = function(msg)
         print(("%s[TCG]|r channel events ours/secret=%d/%d last=%s lfm=%d notice=%s active=%s rejoins=%d"):format(
             GREEN, stats.channelRx, stats.channelSecret, stats.lastChannel, rx.L or 0, stats.lastNotice,
             tostring(channelActive()), stats.rejoins))
-        print(("%s[TCG]|r main channel=%s mainRx=%d (the backup is the channel from Guild Info)"
+        print(("%s[TCG]|r backup channel (Threecrownsgchat2)=%s backupRx=%d (the main channel is the one from Guild Info)"
             .. " blocked by the game: hidden events=%d, sends=%d"):format(
             GREEN, tostring(mainId()), stats.mainRx, stats.channelSecret, stats.locked))
     elseif command == "blocked" then
@@ -1668,6 +1783,8 @@ SlashCmdList.THREECROWNSGUILDTOOLS = function(msg)
         print(GREEN .. "[TCG]|r /tc who refreshes the roster.")
         print("/tc lfm opens group finder. Use /tc lfm <dungeon> to send a request or /tc lfm on or off for notices.")
         print("/tc status, /tc roster, /tc versions and /tc blocked show diagnostics. Use /tcg help for chat commands.")
+        print("/tc recipes shows your recipe lists and the ones guildmates shared.")
+        print("/tcgcraft <item> asks every guild who can craft it. Shift-click an item to search for it.")
     elseif key == "debug" and (val == "on" or val == "off") then
         db.debug = val == "on"
         if addon and addon.RefreshSettings then addon.RefreshSettings() end

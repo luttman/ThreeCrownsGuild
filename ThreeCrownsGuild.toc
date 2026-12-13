@@ -10,3 +10,4 @@ Skin.lua
 Settings.lua
 Minimap.lua
 ThreeCrownsGuild.lua
+Recipes.lua
