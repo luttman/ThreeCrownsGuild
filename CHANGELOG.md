@@ -1,3 +1,7 @@
+## v2.0.1
+
+- Item tooltips show at most three guild crafters, then how many more there are. The **Recipes** tab still lists everyone.
+
 ## v2.0.0
 
 **Recipes tab**
