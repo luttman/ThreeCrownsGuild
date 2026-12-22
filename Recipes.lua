@@ -752,7 +752,7 @@ end
 
 -- ---------------------------------------------------------------- guild crafters in item tooltips
 
-local MAX_CRAFTERS = 10
+local MAX_CRAFTERS = 3
 local recipesByItem -- [itemID] = { recipeID, ... }, from RecipeData.lua
 
 local function craftersOfItem(itemID)
