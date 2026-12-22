@@ -68,4 +68,88 @@ assert(ref == "trade:Player-1-00AB:2259:171", "clicking a name did not open the 
 shift = true
 window.scripts.OnHyperlinkClick(window, "trade:Player-1-00AB:2259:171", "Bob Hawks", "LeftButton")
 assert(inserted == LINK, "shift-click on a name did not put the profession link in chat")
+
+-- the Recipes tab: a whole profession, known recipes first, crafters on hover, right-click asks all guilds
+shift = false
+env.C_Spell.GetSpellName = function(id) return ({ [3003] = "Elixir of the Mongoose", [2330] = "Minor Healing Potion" })[id] end
+local lines, searched = {}, nil
+env.GameTooltip.AddLine = function(_, text) lines[#lines + 1] = text end
+-- 9999999: a spell this client does not have. 3003 is in no category, so it shows under Other.
+addon.recipeData = { [171] = { { "Potions", 2330, 9999999 } }, [186] = { { "Smelting", 2330 } } }
+addon.recipeItems = { [3003] = 13452 }
+addon.CraftSearch = function(name) searched = name end
+addon.IsOnline = function() return false end
+addon.EditBox = function(parent) return fake.CreateFrame("EditBox", nil, parent) end
+local page = fake.CreateFrame("Frame")
+addon.BuildRecipes(page)
+page.scripts.OnShow(page)
+local entries = page.list.entries
+assert(#entries == 2 and entries[1].key == 3003 and entries[2].key == 2330, "known recipes must come first")
+assert(entries[1].crafters[1] == "Bob Hawks" and not entries[2].crafters[1], "the crafters are wrong")
+local first = page.list.rows[1]
+first.scripts.OnEnter(first)
+assert(table.concat(lines, "\n"):find("Bob Hawks", 1, true), "hover does not say who can craft it")
+first.scripts.OnClick(first, "RightButton")
+assert(searched == "Elixir of the Mongoose", "right-click did not search all guilds")
+page.search.text = "healing"
+page.search.scripts.OnTextChanged(page.search)
+assert(#page.list.entries == 1 and page.list.entries[1].key == 2330, "the search box does not filter")
+page.search.text = ""
+page.menu.scripts.OnShow(page.menu)
+assert(page.items[1].label.text == "Alchemy", "the dropdown does not list the profession")
+page.items[1].scripts.OnClick(page.items[1])
+assert(#page.list.entries == 2, "picking a profession does not show it")
+assert(not page.items[2] or not page.items[2].shown, "a gathering profession is listed")
+
+-- the categories on the right: All, AtlasLoot's, then Other
+local names = {}
+for i, category in ipairs(page.side.entries) do names[i] = category.name end
+assert(table.concat(names, ",") == "All,Potions,Other", "the categories are wrong: " .. table.concat(names, ","))
+page.side.rows[2].scripts.OnClick(page.side.rows[2])
+assert(#page.list.entries == 1 and page.list.entries[1].key == 2330, "a category does not filter")
+page.side.rows[3].scripts.OnClick(page.side.rows[3])
+assert(#page.list.entries == 1 and page.list.entries[1].key == 3003, "Other is wrong")
+
+-- the row's tooltip is the crafted item's; an enchant or unknown item falls back to the spell
+page.side.rows[1].scripts.OnClick(page.side.rows[1])
+local shownLink
+env.GameTooltip.SetHyperlink = function(_, link) shownLink = link end
+page.list.rows[1].scripts.OnEnter(page.list.rows[1])
+assert(shownLink == "item:13452", "hover does not show the item: " .. tostring(shownLink))
+page.list.rows[2].scripts.OnEnter(page.list.rows[2])
+assert(shownLink == "spell:2330", "a recipe without an item does not show its spell")
+
+-- recipes without a category go into their item's slot
+env.C_Item = { GetItemInfoInstant = function() return 13452, "", "", "INVTYPE_FEET", 0, 4, 1 end }
+addon.recipeData = { [171] = { { "*", 2330, 3003 } } }
+page.items[1].scripts.OnClick(page.items[1])
+local slots = {}
+for i, category in ipairs(page.side.entries) do slots[i] = category.name end
+assert(table.concat(slots, ",") == "All,Misc,Armor - Feet", "the slots are wrong: " .. table.concat(slots, ","))
+env.C_Item = nil
+
+-- an item tooltip names the guild crafters; an item nobody makes gets no line
+local hook = assert(env.GameTooltip.hooks.OnTooltipSetItem, "item tooltips are not hooked")
+local function itemTooltip(id)
+    lines = {}
+    env.GameTooltip.GetItem = function() return "x", "|Hitem:" .. id .. ":0|h[x]|h" end
+    hook(env.GameTooltip)
+    return table.concat(lines, "\n")
+end
+assert(itemTooltip(13452):find("Guild crafters: Bob Hawks", 1, true), "the item tooltip has no crafters")
+assert(itemTooltip(999) == "", "an item nobody crafts got a line")
+
+-- the generated data loads and holds recipes
+local data = {}
+assert(loadfile("RecipeData.lua"))("ThreeCrownsGuild", data)
+assert(#data.recipeData[171] == 11 and #data.recipeData[197] > 20, "RecipeData.lua lost its categories")
+assert(data.recipeData[171][1][1] == "Flasks" and #data.recipeData[171][1] == 10, "the Forever flasks are missing")
+assert(data.recipeItems[1293559] == 274273, "Flask of Natural Accuracy has no item")
+for _, categories in pairs(data.recipeData) do
+    for _, category in ipairs(categories) do
+        assert(not category[1]:match("%d+%-%d+") and category[1] ~= "New in Forever", "a numbered category is left: " .. category[1])
+    end
+end
+assert(not data.recipeData[186] and not data.recipeData[182], "gathering professions are in the data")
+assert(data.recipeItems[17635] == 13510, "Flask of the Titans has no item")
 print("Craft window checks passed.")

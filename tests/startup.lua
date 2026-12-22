@@ -682,7 +682,7 @@ for _, client in ipairs({ "forever", "tbc" }) do
     local original, forwarded = env.SlashCmdList.THREECROWNSGUILDTOOLS, nil
     env.SlashCmdList.THREECROWNSGUILDTOOLS = function(message) forwarded = message end
     hardwareInput = true
-    for _, command in ipairs({ "who", "status", "roster", "lfm Karazhan" }) do
+    for _, command in ipairs({ "who", "status", "roster", "lfm Karazhan", "share off" }) do
         forwarded = nil
         env.SlashCmdList.THREECROWNSGUILD(command)
         assert(forwarded == command, client .. ": /tcg " .. command .. " was not handled like /tc")
@@ -736,6 +736,28 @@ for _, client in ipairs({ "forever", "tbc" }) do
         local text = output[#output]
         assert(text:find("you vdev", 1, true) and text:find("v1.2.3", 1, true) and text:find("unknown (old?)", 1, true),
             client .. ": /tc versions did not list the versions: " .. tostring(text))
+        -- a newer release is announced once; a test build of one and an older one are not
+        local metadata = env.C_AddOns
+        env.C_AddOns = { GetAddOnMetadata = function() return "v1.5.0" end }
+        local function notices(version, sender)
+            local before = #output
+            receive("TestChannel", packet("P#G2#70;MAGE;Zone;v" .. version), sender)
+            local found = 0
+            for i = before + 1, #output do
+                if output[i]:find("is out, you have v1.5.0", 1, true) then found = found + 1 end
+            end
+            return found
+        end
+        time = time + 10
+        assert(notices("1.4.0", "Old-Realm") == 0 and notices("2.0.0-beta", "Beta-Realm") == 0,
+            client .. ": an update notice for a version that is not a newer release")
+        assert(notices("2.0.0", "New-Realm") == 1, client .. ": no update notice for a newer release")
+        assert(notices("2.1.0", "Newer-Realm") == 0, client .. ": the update notice was repeated")
+        env.C_AddOns = metadata
+        for _, name in ipairs({ "Old", "Beta", "New", "Newer" }) do -- log them off again for the tests below
+            time = time + 3
+            receive("TestChannel", packet("X#G2#"), name .. "-Realm")
+        end
     end
 
     -- catch-up after a chat lock: ask one player with the new version, show what they send back
@@ -883,7 +905,11 @@ for _, client in ipairs({ "forever", "tbc" }) do
         frame.handler(frame, "CHAT_MSG_ADDON", "GF1", "f#G1#999999;3003;Eve", "WHISPER", "Bob-Realm")
         -- an answer from v1.4.0 names the recipe instead of giving its ID
         frame.handler(frame, "CHAT_MSG_ADDON", "GF1", "f#G1#" .. id .. ";Elixir of the Mongoose;Finn", "WHISPER", "Bob-Realm")
-        assert(shown["Elixir of the Mongoose"].Finn, client .. ": an answer from v1.4.0 was lost")
+        assert(shown[3003].Finn and not shown["Elixir of the Mongoose"], client .. ": an answer from v1.4.0 was not merged")
+        -- v1.4.0 can list a crafter by first name only: shown once, under the full name
+        frame.handler(frame, "CHAT_MSG_ADDON", "GF1", "f#G1#" .. id .. ";3003;Gus Hawks", "WHISPER", "Bob-Realm")
+        frame.handler(frame, "CHAT_MSG_ADDON", "GF1", "f#G1#" .. id .. ";Elixir of the Mongoose;Gus", "WHISPER", "Bob-Realm")
+        assert(shown[3003]["Gus Hawks"] and not shown[3003].Gus, client .. ": a crafter was shown twice")
         -- a crafter's profession link from another guild's answer reaches the window; a broken one does not
         frame.handler(frame, "CHAT_MSG_ADDON", "GF1", "k#G1#" .. id .. ";Dana;" .. CARL, "WHISPER", "Bob-Realm")
         frame.handler(frame, "CHAT_MSG_ADDON", "GF1", "k#G1#" .. id .. ";Eve;not a link", "WHISPER", "Bob-Realm")

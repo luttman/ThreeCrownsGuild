@@ -4,10 +4,13 @@
 ## Author: luttm
 ## IconTexture: Interface\AddOns\ThreeCrownsGuild\Media\Logo
 ## Version: @project-version@
+## X-License: GPL-2.0-only
 ## SavedVariables: GuildFriendsDB
 
 Skin.lua
 Settings.lua
 Minimap.lua
 ThreeCrownsGuild.lua
+RecipeData.lua
 Recipes.lua
+Stats.lua

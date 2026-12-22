@@ -32,6 +32,7 @@ The addon uses two channels with the same password: the main channel from the `T
 | `/tcg help` | Show all chat commands |
 | `/tcgcraft <item>` | Ask every guild who can craft an item. You can shift-click the item |
 | `/tc recipes` | Show your recipe lists and the ones your guildmates shared |
+| `/tc share on\|off` | Start or stop sharing your statistics with your guild |
 
 ## Craft search
 
@@ -39,6 +40,37 @@ When you open a profession window, the addon saves the recipes you know and shar
 guildmates who run the addon. To find a crafter, use `/tcgcraft <item>` or the **Who can craft...**
 box in the window. Every player with the addon answers from the lists they hold, so offline
 crafters are found while someone from their guild is online. Craft search needs WoW Forever.
+
+The **Recipes** tab lists the recipes of each crafting profession. Pick the profession in the
+dropdown and a category on the right, or type in the search box. Recipes that nobody in your guild
+knows are grey. Hover a recipe to see the item it makes and who can craft it. Click it to see its
+materials, or shift-click it to put the recipe link in chat. Right-click it to search all guilds. The tab itself shows your
+own guild only.
+
+Item tooltips, for example on a potion in your bags, also name your guild's crafters.
+
+## Stats
+
+The **Stats** tab compares your game statistics with those of guildmates who run the addon. It needs
+WoW Forever. A crown marks the leader of each column, and the bottom row shows the guild total. Click
+a column heading to sort.
+
+- **Stats:** quests, mob kills, dungeons, raids, auctions, and peak gold.
+- **Deaths:** the hall of shame, by place and cause.
+- **Level race:** the date each player reached levels 10, 20, 30, 40, 50, and 60. The game keeps no
+  record of this, so the addon only counts levels that you gain while it's installed.
+- **Boss kills:** pick a boss to see who killed it most often.
+
+Sharing is on by default, for each character. Use `/tc share off` to stop. Guildmates then remove
+your row when they receive the update. The addon keeps the last shared numbers of offline guildmates.
+
+## License
+
+ThreeCrownsGuild is licensed under the GNU General Public License, version 2. See
+[LICENSE](LICENSE).
+
+The recipe IDs in `RecipeData.lua` come from AtlasLootClassic by sliccer, which uses the same
+license. To regenerate the file, run `luajit tools/gen_recipe_data.lua <AddOns folder>`.
 
 ## Publishing to GitHub and CurseForge
 

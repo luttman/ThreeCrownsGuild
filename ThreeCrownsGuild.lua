@@ -284,6 +284,19 @@ local function myVersion()
     return (v:gsub("^v", ""))
 end
 
+-- Say once per session that a newer release exists, when another player's status shows one.
+-- Only full "1.2.3" versions count, so a test build does not tell everyone to update.
+local toldUpdate
+local function checkVersion(theirs)
+    if toldUpdate or not theirs then return end
+    local a, b, c = theirs:match("^(%d%d?%d?)%.(%d%d?%d?)%.(%d%d?%d?)$")
+    local x, y, z = myVersion():match("^(%d+)%.(%d+)%.(%d+)")
+    if not (a and x) or a * 1000000 + b * 1000 + c <= x * 1000000 + y * 1000 + z then return end
+    toldUpdate = true
+    print(("%s[TCG]|r ThreeCrownsGuild v%s is out, you have v%s. Update it in the CurseForge app or from GitHub.")
+        :format(GREEN, theirs, myVersion()))
+end
+
 -- Older versions read everything after the class as the zone, which they never show, so the
 -- trailing ";vVERSION" is safe for them.
 local function presenceBody()
@@ -531,13 +544,38 @@ end
 -- are found while a guildmate is on. Another guild's answer also sends each crafter's profession link:
 -- kind k, body id;name;link. Our own guild's links are in the lists we hold.
 local craft -- the open search: { id, query, at, found = { [recipeID or name] = { [name] = true } }, links = { [name] = link } }
-local function isOnline(name) return peers[name] ~= nil or name == UnitName("player") end
+local function isOnline(name) return peers[name] ~= nil or name == ownChatName() end
+if addon then addon.IsOnline = isOnline end
 local function showCraft()
     if addon.ShowCrafters then addon.ShowCrafters(craft.query, craft.found, isOnline, craft.links) end
 end
+-- v1.4.0 answers name the recipe instead of giving its ID, and can list a crafter by first name only
+-- ("Majkah" next to "Majkah Hawks"). Both are merged here, so every recipe and crafter shows once.
+local function sameRecipe(a, b) return addon.RecipeName(a) == addon.RecipeName(b) end
 local function addCrafters(recipe, names)
-    craft.found[recipe] = craft.found[recipe] or {}
-    for name in pairs(names) do craft.found[recipe][name] = true end
+    local found = craft.found
+    for key in pairs(found) do
+        if key ~= recipe and sameRecipe(key, recipe) then
+            if type(recipe) == "number" then -- the ID wins: move the named group over to it
+                found[recipe] = found[recipe] or {}
+                for name in pairs(found[key]) do found[recipe][name] = true end
+                found[key] = nil
+            else
+                recipe = key
+            end
+            break
+        end
+    end
+    local group = found[recipe] or {}
+    found[recipe] = group
+    for name in pairs(names) do group[name] = true end
+    for name in pairs(group) do
+        if not name:find(" ", 1, true) then
+            for other in pairs(group) do
+                if other:match("^(%S+) ") == name then group[name] = nil; break end
+            end
+        end
+    end
     showCraft()
 end
 
@@ -570,6 +608,7 @@ local function craftQuery(text)
     local id = craft.id
     C_Timer.After(5, function() craftSummary(id) end)
 end
+if addon then addon.CraftSearch = function(name) chatInput(craftQuery, name) end end -- right-click in the Recipes tab
 
 local function answerCraft(sender, tag, body)
     local id, query = strsplit(";", body or "", 2)
@@ -671,6 +710,8 @@ local function editBox(parent, width)
     box:SetScript("OnEscapePressed", function(self) self:ClearFocus() end)
     return box
 end
+
+if addon then addon.EditBox = editBox end
 
 -- { name, lowest level, highest level }
 local DUNGEONS = {
@@ -1101,6 +1142,7 @@ local function onAddonMsg(text, sender, fromChannelChat)
         local known = peers[name] ~= nil
         whisperRetryAt[name:lower()] = nil
         peers[name] = { tag = tag, level = tonumber(lvl) or 0, class = class, zone = zone, version = version, seen = GetTime(), from = sender }
+        checkVersion(version)
         if kind == "P" and not known then replyTo(sender) end
     elseif kind == "X" then
         peers[name] = nil
@@ -1166,16 +1208,16 @@ local function place()
     end
 end
 
--- One window, two tabs: chat (with the roster) and settings.
+-- One window: chat (with the roster), recipes (WoW Forever) and settings.
 local selectTab
 
 local function selectPage(key)
-    key = key == "settings" and key or "chat"
+    key = f.pages[key] and key or "chat"
     f.key = key
     for name, page in pairs(f.pages) do page:SetShown(name == key) end
     if key == "settings" then
         addon.RefreshSettings()
-    else
+    elseif key == "chat" then
         ThreeCrownsGuild_Refresh(); refreshChat()
     end
     selectTab(key, true)
@@ -1212,17 +1254,23 @@ local function createUI()
     end
     if ChatFrameUtil and ChatFrameUtil.InsertLink then hooksecurefunc(ChatFrameUtil, "InsertLink", insertLink) end
     if ChatEdit_InsertLink then hooksecurefunc("ChatEdit_InsertLink", insertLink) end
-    local _, Select = skin.Tabs(f, { { "chat", "Chat", 56 }, { "settings", "Settings", 70 } }, selectPage, f.blizzard and 10 or 150, -7 - top)
+    local tabs = { { "chat", "Chat", 56 }, { "settings", "Settings", 70 } }
+    if addon.BuildRecipes then table.insert(tabs, 2, { "recipes", "Recipes", 70 }) end
+    if addon.BuildStats then table.insert(tabs, #tabs, { "stats", "Stats", 56 }) end
+    local _, Select = skin.Tabs(f, tabs, selectPage, f.blizzard and 10 or 150, -7 - top)
     selectTab = Select
 
     f.pages = {}
-    for _, name in ipairs({ "chat", "settings" }) do
+    for _, tab in ipairs(tabs) do
+        local name = tab[1]
         local page = CreateFrame("Frame", nil, f)
         page:SetPoint("TOPLEFT", 8, -40 - top); page:SetPoint("BOTTOMRIGHT", -8, 8)
         page:Hide()
         f.pages[name] = page
     end
     addon.BuildSettings(f.pages.settings)
+    if f.pages.recipes then addon.BuildRecipes(f.pages.recipes) end
+    if f.pages.stats then addon.BuildStats(f.pages.stats) end
 
     -- chat page, right: every guild with its online players
     local chatPage = f.pages.chat
@@ -1745,7 +1793,7 @@ SlashCmdList.THREECROWNSGUILD = function(msg)
         print("Use /tcg tag, echo, or surname with on or off to change chat display settings.")
         print("/tcg settings opens the settings tab.")
         print("/tcg window lists your chat windows for echoed chat. /tcg who, status, roster, versions, and lfm work as /tc does.")
-    elseif TOOLS[command] or command:match("^lfm%s") then
+    elseif TOOLS[command] or command:match("^lfm%s") or command == "share on" or command == "share off" then
         SlashCmdList.THREECROWNSGUILDTOOLS(msg)
     elseif msg == "" then
         chatInput(toggle)
@@ -1776,6 +1824,8 @@ SlashCmdList.THREECROWNSGUILDTOOLS = function(msg)
         lastQuery = 0; chatInput(requestWho)
     elseif command == "recipes" then
         if addon.RecipeStatus then addon.RecipeStatus() end
+    elseif key == "share" and (val == "on" or val == "off") then
+        if addon and addon.ShareStats then addon.ShareStats(val == "on") end
     elseif command == "status" then
         local n = 0
         for _ in pairs(peers) do n = n + 1 end
@@ -1814,6 +1864,7 @@ SlashCmdList.THREECROWNSGUILDTOOLS = function(msg)
         print("/tc lfm opens group finder. Use /tc lfm <dungeon> to send a request or /tc lfm on or off for notices.")
         print("/tc status, /tc roster, /tc versions and /tc blocked show diagnostics. Use /tcg help for chat commands.")
         print("/tc recipes shows your recipe lists and the ones guildmates shared.")
+        print("/tc share on or off controls sharing your stats with your guild (the Stats tab).")
         print("/tcgcraft <item> asks every guild who can craft it. Shift-click an item to search for it.")
     elseif key == "debug" and (val == "on" or val == "off") then
         db.debug = val == "on"
