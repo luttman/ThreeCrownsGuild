@@ -1,3 +1,23 @@
+## v2.0.0
+
+**Recipes tab**
+
+- A new **Recipes** tab lists the recipes of each crafting profession, with AtlasLoot's categories on the right and a search box. It includes the newer WoW Forever recipes, such as the four Flasks of Natural.
+- Recipes show the item they make. Those that nobody in your guild knows are grey. Hover one to see the item and who can craft it, click it for its materials, and right-click it to search all guilds.
+- Item tooltips, for example on a potion in your bags, name your guild's crafters.
+
+**Stats tab**
+
+- Guild statistics are back: quests, kills, dungeons, raids, auctions and peak gold, the hall of shame for deaths, the level race, and boss kills for 22 dungeon and raid bosses.
+- A crown marks the leader of each column, and the bottom row shows the guild total.
+- Sharing is on by default, for each character. Use `/tc share off` to stop. Guildmates need this version before their numbers show.
+
+**Other**
+
+- The addon tells you once per session when somebody runs a newer version than yours. Versions before 2.0.0 don't have this notice.
+- The craft search merges duplicates from players on v1.4.0, and your own name shows as online.
+- ThreeCrownsGuild is now licensed under GPL v2. The recipe data comes from AtlasLootClassic by sliccer.
+
 ## v1.5.0
 
 - Fixes crafters shown twice in the craft search, for example "Majkah" and "Majkah Hawks". Recipe lists saved under first names are cleared once. Your own list is kept, and guildmates' lists come back within a minute of login.
